@@ -56,6 +56,10 @@ void search_init(void) {
     }
 }
 
+void search_reset_stop(void) {
+    atomic_store_explicit(&g_stop_search, false, memory_order_relaxed);
+}
+
 void search_stop(void) {
     atomic_store_explicit(&g_stop_search, true, memory_order_relaxed);
 }
@@ -91,7 +95,14 @@ static int32_t evaluate(ThreadData *td, int ply) {
     int32_t corr = td->pawn_corr[us][pos->st->pawn_key & (CORR_HIST_SIZE - 1)]
                  + td->non_pawn_corr[us][WHITE][pos->st->non_pawn_key[WHITE] & (CORR_HIST_SIZE - 1)]
                  + td->non_pawn_corr[us][BLACK][pos->st->non_pawn_key[BLACK] & (CORR_HIST_SIZE - 1)];
-    return raw + corr / 256;
+    int32_t score = raw + corr / 256;
+    int sf = endgame_scale_factor(pos, score);
+    if (sf != 64) score = score * sf / 64;
+    if (pos->st->halfmove_clock > 40) {
+        int hm = pos->st->halfmove_clock < 100 ? pos->st->halfmove_clock : 100;
+        score = score * (120 - hm) / 80;
+    }
+    return score;
 }
 
 static void update_corr_hist(ThreadData *td, int depth, int32_t diff) {
@@ -681,7 +692,6 @@ static int32_t negamax(ThreadData *td, const SearchLimits *limits,
 
 void search_worker(ThreadData *td, const SearchLimits *limits) {
     if (td->thread_id == 0) {
-        atomic_store_explicit(&g_stop_search, false, memory_order_relaxed);
         g_start_time_ms = now_ms();
         if (limits->movetime > 0) {
             g_hard_limit_ms = limits->movetime;
@@ -800,6 +810,7 @@ void search_bench(int depth) {
     for (int i = 0; i < 4; i++) {
         tt_clear();
         pos_set_fen(&pos, bench_fens[i], false);
+        search_reset_stop();
         int64_t p0 = now_ms();
         threads_start_search(&pos, &limits);
         threads_wait_all();

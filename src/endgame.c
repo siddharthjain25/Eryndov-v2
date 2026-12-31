@@ -29,3 +29,42 @@ bool endgame_evaluate(const Position *pos, int32_t *score) {
 
     return false;
 }
+
+static inline bool is_light_sq(Square s) {
+    return ((sq_file(s) + sq_rank(s)) & 1) != 0;
+}
+
+int endgame_scale_factor(const Position *pos, int32_t score) {
+    if (score == 0) return 64;
+
+    Color strong = (score > 0) ? pos->side_to_move : (Color)(pos->side_to_move ^ 1);
+    uint64_t strong_pawns = pos->by_type[PAWN] & pos->by_color[strong];
+
+    /* Opposite-colored bishops endgame without heavy pieces or knights */
+    if (!(pos->by_type[QUEEN] | pos->by_type[ROOK] | pos->by_type[KNIGHT])) {
+        uint64_t wb = pos->by_type[BISHOP] & pos->by_color[WHITE];
+        uint64_t bb = pos->by_type[BISHOP] & pos->by_color[BLACK];
+        if (wb && bb && !more_than_one(wb) && !more_than_one(bb)) {
+            if (is_light_sq(lsb(wb)) != is_light_sq(lsb(bb))) {
+                int wp = popcount(pos->by_type[PAWN] & pos->by_color[WHITE]);
+                int bp = popcount(pos->by_type[PAWN] & pos->by_color[BLACK]);
+                int diff = wp > bp ? wp - bp : bp - wp;
+                return (diff <= 2) ? 32 : 44;
+            }
+        }
+    }
+
+    /* Stronger side has no pawns: drawish if material lead is at most a minor piece */
+    if (!strong_pawns) {
+        Color weak = (Color)(strong ^ 1);
+        int sm = 3 * popcount((pos->by_type[KNIGHT] | pos->by_type[BISHOP]) & pos->by_color[strong])
+               + 5 * popcount(pos->by_type[ROOK] & pos->by_color[strong])
+               + 9 * popcount(pos->by_type[QUEEN] & pos->by_color[strong]);
+        int wm = 3 * popcount((pos->by_type[KNIGHT] | pos->by_type[BISHOP]) & pos->by_color[weak])
+               + 5 * popcount(pos->by_type[ROOK] & pos->by_color[weak])
+               + 9 * popcount(pos->by_type[QUEEN] & pos->by_color[weak]);
+        if (sm - wm <= 3) return 24;
+    }
+
+    return 64;
+}

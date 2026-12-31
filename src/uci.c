@@ -7,9 +7,34 @@
 #include "search.h"
 #include "syzygy.h"
 #include "perft.h"
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+static pthread_t    g_search_thread;
+static bool         g_search_active = false;
+static Position     g_search_pos;
+static SearchLimits g_search_limits;
+
+static void wait_search_thread(void) {
+    if (g_search_active) {
+        pthread_join(g_search_thread, NULL);
+        g_search_active = false;
+    }
+}
+
+static void *search_thread_entry(void *arg) {
+    (void)arg;
+    threads_start_search(&g_search_pos, &g_search_limits);
+    threads_wait_all();
+
+    char best_buf[8];
+    move_to_uci(&g_search_pos, threads_get(0)->best_move, best_buf);
+    printf("bestmove %s\n", best_buf);
+    fflush(stdout);
+    return NULL;
+}
 
 static Move parse_uci_move(const Position *pos, const char *str) {
     MoveList list;
@@ -108,13 +133,13 @@ static void handle_go(const Position *pos, char *line) {
         tok = strtok(NULL, " \t\r\n");
     }
 
-    threads_start_search(pos, &limits);
-    threads_wait_all();
-
-    char best_buf[8];
-    move_to_uci(pos, threads_get(0)->best_move, best_buf);
-    printf("bestmove %s\n", best_buf);
-    fflush(stdout);
+    wait_search_thread();
+    search_reset_stop();
+    g_search_pos = *pos;
+    g_search_pos.st = &g_search_pos.state_stack[pos->st - pos->state_stack];
+    g_search_limits = limits;
+    g_search_active = true;
+    pthread_create(&g_search_thread, NULL, search_thread_entry, NULL);
 }
 
 void uci_loop(void) {
@@ -141,8 +166,11 @@ void uci_loop(void) {
             printf("readyok\n");
             fflush(stdout);
         } else if (strcmp(line, "ucinewgame") == 0) {
+            search_stop();
+            wait_search_thread();
             tt_clear();
         } else if (strncmp(line, "setoption ", 10) == 0) {
+            wait_search_thread();
             char *name = strstr(line, "name ");
             char *val = strstr(line, "value ");
             if (name && val) {
@@ -163,15 +191,19 @@ void uci_loop(void) {
                 }
             }
         } else if (strncmp(line, "position", 8) == 0) {
+            wait_search_thread();
             handle_position(&pos, line, chess960);
         } else if (strncmp(line, "go", 2) == 0) {
             handle_go(&pos, line);
         } else if (strcmp(line, "stop") == 0) {
             search_stop();
+            wait_search_thread();
         } else if (strcmp(line, "bench") == 0) {
+            wait_search_thread();
             search_bench(8);
         } else if (strcmp(line, "quit") == 0) {
             search_stop();
+            wait_search_thread();
             break;
         }
     }
