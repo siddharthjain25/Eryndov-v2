@@ -1,0 +1,60 @@
+token: "YOUR_API_TOKEN"
+url: "https://lichess.org/"
+
+engine:
+  dir: "/app/eryndov/"
+  name: "eryndov"
+  working_dir: "/app/eryndov/"
+  protocol: "uci"
+  ponder: false
+  move_overhead: 200
+  uci_options:
+    EvalFile: "/app/eryndov/eryndov.nnue"
+    Threads: 1
+    Hash: 64
+    UCI_Chess960: false
+
+abort_time: 20
+fake_think_time: false
+move_overhead: 200
+
+challenge:
+  concurrency: 1
+  sort_by: "best"
+  accept_bot: true
+  only_bot: false
+  max_increment: 180
+  max_base: 315360000
+  max_days: 14
+  min_increment: 0
+  min_base: 0
+  min_days: 0
+  variants:
+    - standard
+    - chess960
+  time_controls:
+    - blitz
+    - rapid
+    - classical
+  modes:
+    - casual
+    - rated
+
+matchmaking:
+  allow_matchmaking: true
+  allow_during_games: false
+  challenge_timeout: 30
+  challenge_variant: "random"
+  challenge_mode: "casual"
+  opponent_rating_difference: 300
+  rating_preference: "none"
+  challenge_filter: none
+  include_challenge_block_list: false
+  challenge_initial_time:
+    - 180
+    - 300
+    - 600
+  challenge_increment:
+    - 2
+    - 3
+    - 5

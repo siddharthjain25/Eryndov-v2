@@ -1,0 +1,9 @@
+build/
+src/*.o
+src/*.d
+eryndov
+eryndov-debug
+eryndov-debug-nosan
+eryndov-scalar
+*.log
+*.pgn
