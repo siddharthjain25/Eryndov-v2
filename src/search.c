@@ -402,8 +402,27 @@ static int32_t negamax(ThreadData *td, const SearchLimits *limits,
     }
 
     bool in_check = (pos->st->checkers != 0);
-    int32_t static_eval = in_check ? SCORE_NONE : evaluate(td, ply);
+    int32_t static_eval = SCORE_NONE;
+    if (!in_check) {
+        if (tt_hit && tte.eval != 0) {
+            static_eval = tte.eval;
+        } else {
+            static_eval = evaluate(td, ply);
+        }
+    }
     td->ss[ply].static_eval = static_eval;
+
+    /* Refine eval with TT bound when available (dramatically improves RFP/NMP accuracy) */
+    int32_t eval = static_eval;
+    if (!in_check && tt_hit) {
+        int32_t tt_score = score_from_tt(tte.score, ply);
+        Bound b = (Bound)(tte.gen_bound & 3);
+        if (b == BOUND_EXACT ||
+            (b == BOUND_LOWER && tt_score > eval) ||
+            (b == BOUND_UPPER && tt_score < eval)) {
+            eval = tt_score;
+        }
+    }
 
     bool improving = false;
     if (!in_check) {
@@ -419,7 +438,7 @@ static int32_t negamax(ThreadData *td, const SearchLimits *limits,
     }
 
     /* Razoring */
-    if (!pv_node && !in_check && !excluded && depth <= 3 && static_eval + 200 * depth < alpha) {
+    if (!pv_node && !in_check && !excluded && depth <= 3 && eval + 200 * depth < alpha) {
         int32_t q = qsearch(td, limits, alpha, beta, ply);
         if (q <= alpha) return q;
     }
@@ -427,14 +446,14 @@ static int32_t negamax(ThreadData *td, const SearchLimits *limits,
     /* Reverse Futility Pruning */
     if (!pv_node && !in_check && !excluded && depth <= 6 && beta < SCORE_MATE_MAX && beta > -SCORE_MATE_MAX) {
         int rfp_margin = (improving ? 85 : 65) * depth;
-        if (static_eval - rfp_margin >= beta) {
+        if (eval - rfp_margin >= beta) {
             STAT_INC(rfp_cutoffs);
-            return static_eval;
+            return eval;
         }
     }
 
     /* Null-Move Pruning */
-    if (!pv_node && !in_check && !excluded && depth >= 3 && static_eval >= beta && pos->st->plies_from_null > 0) {
+    if (!pv_node && !in_check && !excluded && depth >= 3 && eval >= beta && pos->st->plies_from_null > 0) {
         uint64_t non_pawns = (pos->by_color[pos->side_to_move])
                            & ~(pos->by_type[PAWN] | pos->by_type[KING]);
         if (non_pawns) {
