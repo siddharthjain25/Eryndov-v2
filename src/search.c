@@ -215,7 +215,10 @@ static void score_moves(const ThreadData *td, const MoveList *list, int32_t *sco
         if (m == tt_move) {
             scores[i] = 10000000;
         } else if (pos->mailbox[move_to(m)] != NO_PIECE || move_type(m) == MOVE_EP) {
-            scores[i] = (see_ge(pos, m, 0) ? 1000000 : -500000) + mvv_lva_score(pos, m);
+            Piece att = (Piece)pos->mailbox[move_from(m)];
+            Piece vic = (move_type(m) == MOVE_EP) ? W_PAWN : (Piece)pos->mailbox[move_to(m)];
+            int32_t ch = td->cap_hist[att][move_to(m)][piece_type(vic)];
+            scores[i] = (see_ge(pos, m, 0) ? 1000000 : -500000) + mvv_lva_score(pos, m) + ch;
         } else if (m == td->killers[ply][0]) {
             scores[i] = 900000;
         } else if (m == td->killers[ply][1]) {
@@ -493,11 +496,12 @@ static int32_t negamax(ThreadData *td, const SearchLimits *limits,
         if (m == excluded) continue;
         bool is_capture = (pos->mailbox[move_to(m)] != NO_PIECE || move_type(m) == MOVE_EP);
 
-        /* Late Move Pruning (LMP), Futility Pruning & SEE Pruning */
+        /* Late Move Pruning (LMP), Futility Pruning, History Pruning & SEE Pruning */
         if (!pv_node && !in_check && moves_searched > 0) {
             if (!is_capture) {
                 int lmp_limit = (3 + depth * depth) / (improving ? 1 : 2);
                 if (depth <= 5 && moves_searched >= lmp_limit) { STAT_INC(lmp_prunes); break; }
+                if (depth <= 4 && scores[i] < -2000 * depth) continue;
                 if (depth <= 4 && static_eval + 100 * depth <= alpha) continue;
             } else if (depth <= 6 && !see_ge(pos, m, -90 * depth)) {
                 continue;
@@ -617,6 +621,11 @@ static int32_t negamax(ThreadData *td, const SearchLimits *limits,
                             Move prev = pos->st->last_move;
                             td->countermove[pos->mailbox[move_to(prev)]][move_to(prev)] = m;
                         }
+                    } else {
+                        Piece vic = (move_type(m) == MOVE_EP) ? W_PAWN : (Piece)pos->mailbox[move_to(m)];
+                        int16_t bonus = (int16_t)(depth * depth);
+                        int16_t *ch = &td->cap_hist[moved_pc][move_to(m)][piece_type(vic)];
+                        *ch = (int16_t)(*ch + bonus - (*ch) * bonus / 16384);
                     }
                     break;
                 }

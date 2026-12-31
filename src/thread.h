@@ -38,6 +38,7 @@ typedef struct ThreadData {
     Move     killers[MAX_PLY][2];
     int16_t  history[COLOR_NB][64][64];
     int16_t  cont_hist[12][64][12][64];
+    int16_t  cap_hist[12][64][6];
     Move     countermove[12][64];
     int16_t  pawn_corr[COLOR_NB][CORR_HIST_SIZE];
     int16_t  non_pawn_corr[COLOR_NB][COLOR_NB][CORR_HIST_SIZE];

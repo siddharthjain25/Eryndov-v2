@@ -209,14 +209,124 @@ void movegen_legal(const Position *pos, MoveList *list) {
 }
 
 void movegen_captures(const Position *pos, MoveList *list) {
-    MoveList all;
-    movegen_legal(pos, &all);
     list->count = 0;
-    for (int i = 0; i < all.count; i++) {
-        Move m = all.moves[i];
-        MoveType mt = move_type(m);
-        if (mt == MOVE_EP || mt == MOVE_PROMO || pos->mailbox[move_to(m)] != NO_PIECE) {
-            list->moves[list->count++] = m;
+    Color us = pos->side_to_move;
+    Color them = (Color)(us ^ 1);
+    uint64_t occ = pos->by_color[WHITE] | pos->by_color[BLACK];
+    uint64_t empty = ~occ;
+    uint64_t enemies = pos->by_color[them];
+    Square ksq = lsb(pos->by_type[KING] & pos->by_color[us]);
+    uint64_t checkers = pos->st->checkers;
+    uint64_t pinned = pos->st->blockers[us] & pos->by_color[us];
+
+    /* King captures */
+    uint64_t k_occ = occ ^ sq_bb(ksq);
+    uint64_t k_caps = KingAttacks[ksq] & enemies;
+    while (k_caps) {
+        Square to = pop_lsb(&k_caps);
+        if (!(PawnAttacks[us][to] & pos->by_type[PAWN] & enemies)
+         && !(KnightAttacks[to] & pos->by_type[KNIGHT] & enemies)
+         && !(KingAttacks[to] & pos->by_type[KING] & enemies)
+         && !(bishop_attacks(to, k_occ) & (pos->by_type[BISHOP] | pos->by_type[QUEEN]) & enemies)
+         && !(rook_attacks(to, k_occ) & (pos->by_type[ROOK] | pos->by_type[QUEEN]) & enemies)) {
+            list->moves[list->count++] = make_move(ksq, to);
         }
+    }
+
+    if (more_than_one(checkers)) return;
+
+    uint64_t target = enemies;
+    uint64_t promo_target = ~pos->by_color[us];
+    if (checkers) {
+        Square csq = lsb(checkers);
+        promo_target = BetweenBB[ksq][csq] | checkers;
+        target = checkers;
+    }
+
+    /* Pawn captures & promotions */
+    uint64_t pawns = pos->by_type[PAWN] & pos->by_color[us];
+    int push = (us == WHITE) ? 8 : -8;
+    int off_l = (us == WHITE) ? 7 : -7;
+    int off_r = (us == WHITE) ? 9 : -9;
+    uint64_t rank7 = (us == WHITE) ? RANK_7_BB : RANK_2_BB;
+    uint64_t p_non_promo = pawns & ~rank7;
+    uint64_t p_promo = pawns & rank7;
+
+    uint64_t cap_l = ((us == WHITE) ? ((p_non_promo & ~FILE_A_BB) << 7) : ((p_non_promo & ~FILE_H_BB) >> 7)) & target;
+    uint64_t cap_r = ((us == WHITE) ? ((p_non_promo & ~FILE_H_BB) << 9) : ((p_non_promo & ~FILE_A_BB) >> 9)) & target;
+    while (cap_l) {
+        Square to = pop_lsb(&cap_l);
+        Square from = (Square)(to - off_l);
+        if (!(pinned & sq_bb(from)) || (LineBB[ksq][from] & sq_bb(to)))
+            list->moves[list->count++] = make_move(from, to);
+    }
+    while (cap_r) {
+        Square to = pop_lsb(&cap_r);
+        Square from = (Square)(to - off_r);
+        if (!(pinned & sq_bb(from)) || (LineBB[ksq][from] & sq_bb(to)))
+            list->moves[list->count++] = make_move(from, to);
+    }
+
+    if (p_promo) {
+        uint64_t pr_push = ((us == WHITE) ? (p_promo << 8) : (p_promo >> 8)) & empty & promo_target;
+        uint64_t pr_cap_l = ((us == WHITE) ? ((p_promo & ~FILE_A_BB) << 7) : ((p_promo & ~FILE_H_BB) >> 7)) & target;
+        uint64_t pr_cap_r = ((us == WHITE) ? ((p_promo & ~FILE_H_BB) << 9) : ((p_promo & ~FILE_A_BB) >> 9)) & target;
+        while (pr_push) {
+            Square to = pop_lsb(&pr_push);
+            Square from = (Square)(to - push);
+            if (!(pinned & sq_bb(from)) || (LineBB[ksq][from] & sq_bb(to)))
+                add_promotions(list, from, to);
+        }
+        while (pr_cap_l) {
+            Square to = pop_lsb(&pr_cap_l);
+            Square from = (Square)(to - off_l);
+            if (!(pinned & sq_bb(from)) || (LineBB[ksq][from] & sq_bb(to)))
+                add_promotions(list, from, to);
+        }
+        while (pr_cap_r) {
+            Square to = pop_lsb(&pr_cap_r);
+            Square from = (Square)(to - off_r);
+            if (!(pinned & sq_bb(from)) || (LineBB[ksq][from] & sq_bb(to)))
+                add_promotions(list, from, to);
+        }
+    }
+
+    /* En passant */
+    if (pos->st->ep_square != SQ_NONE) {
+        Square ep = (Square)pos->st->ep_square;
+        if (!checkers || (checkers & sq_bb((Square)(ep ^ 8)))) {
+            uint64_t ep_pawns = PawnAttacks[them][ep] & pawns;
+            while (ep_pawns) {
+                Square from = pop_lsb(&ep_pawns);
+                if (is_ep_legal(pos, ksq, from, ep))
+                    list->moves[list->count++] = make_special(from, ep, MOVE_EP);
+            }
+        }
+    }
+
+    /* Knight captures */
+    uint64_t knights = pos->by_type[KNIGHT] & pos->by_color[us] & ~pinned;
+    while (knights) {
+        Square from = pop_lsb(&knights);
+        uint64_t m = KnightAttacks[from] & target;
+        while (m) list->moves[list->count++] = make_move(from, pop_lsb(&m));
+    }
+
+    /* Bishop & Queen captures */
+    uint64_t bq = (pos->by_type[BISHOP] | pos->by_type[QUEEN]) & pos->by_color[us];
+    while (bq) {
+        Square from = pop_lsb(&bq);
+        uint64_t m = bishop_attacks(from, occ) & target;
+        if (pinned & sq_bb(from)) m &= LineBB[ksq][from];
+        while (m) list->moves[list->count++] = make_move(from, pop_lsb(&m));
+    }
+
+    /* Rook & Queen captures */
+    uint64_t rq = (pos->by_type[ROOK] | pos->by_type[QUEEN]) & pos->by_color[us];
+    while (rq) {
+        Square from = pop_lsb(&rq);
+        uint64_t m = rook_attacks(from, occ) & target;
+        if (pinned & sq_bb(from)) m &= LineBB[ksq][from];
+        while (m) list->moves[list->count++] = make_move(from, pop_lsb(&m));
     }
 }
