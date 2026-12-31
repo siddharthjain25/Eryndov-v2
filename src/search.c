@@ -729,7 +729,7 @@ void search_worker(ThreadData *td, const SearchLimits *limits) {
                    (long long)elapsed, tt_hashfull(), best_buf);
             fflush(stdout);
 
-            if (g_soft_limit_ms > 0 && elapsed >= g_soft_limit_ms) {
+            if (g_soft_limit_ms > 0 && elapsed >= g_soft_limit_ms * 6 / 10) {
                 search_stop();
                 break;
             }
