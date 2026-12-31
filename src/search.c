@@ -673,10 +673,10 @@ void search_worker(ThreadData *td, const SearchLimits *limits) {
             int64_t overhead = g_move_overhead_ms;
             int64_t avail = (t > overhead) ? (t - overhead) : (t / 4);
             if (avail < 10) avail = 10;
-            int mtg = limits->movestogo > 0 ? limits->movestogo : 45;
-            g_soft_limit_ms = (avail / mtg) * 3 / 4 + inc * 2 / 3;
+            int mtg = limits->movestogo > 0 ? limits->movestogo : 35;
+            g_soft_limit_ms = (avail / mtg) * 4 / 5 + inc * 3 / 4;
             if (t < 10000) {
-                g_soft_limit_ms = g_soft_limit_ms * 3 / 4;
+                g_soft_limit_ms = g_soft_limit_ms * 2 / 3;
             }
             g_hard_limit_ms = g_soft_limit_ms * 5 / 2;
             int64_t max_frac = (t < 10000) ? (avail / 5) : (avail / 4);
@@ -692,6 +692,7 @@ void search_worker(ThreadData *td, const SearchLimits *limits) {
 
     int max_depth = limits->depth > 0 ? limits->depth : MAX_PLY - 1;
     int32_t score = 0;
+    Move prev_best = MOVE_NONE;
 
     for (int depth = 1; depth <= max_depth; depth++) {
         int32_t delta = 25;
@@ -729,7 +730,11 @@ void search_worker(ThreadData *td, const SearchLimits *limits) {
                    (long long)elapsed, tt_hashfull(), best_buf);
             fflush(stdout);
 
-            if (g_soft_limit_ms > 0 && elapsed >= g_soft_limit_ms * 6 / 10) {
+            int64_t stop_limit = (td->best_move != prev_best && depth >= 5)
+                               ? g_soft_limit_ms
+                               : (g_soft_limit_ms * 75 / 100);
+            prev_best = td->best_move;
+            if (g_soft_limit_ms > 0 && elapsed >= stop_limit) {
                 search_stop();
                 break;
             }
