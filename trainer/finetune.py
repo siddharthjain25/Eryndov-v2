@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 
 MAGIC = 0x43534E4E
-VERSION = 19
+VERSION = 1
 HEADER_BYTES = 64
 KING_BUCKETS = 32
 PIECE_FEATURES = 768
