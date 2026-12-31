@@ -663,10 +663,14 @@ void search_worker(ThreadData *td, const SearchLimits *limits) {
         } else if (limits->time[td->pos.side_to_move] > 0) {
             int64_t t = limits->time[td->pos.side_to_move];
             int64_t inc = limits->inc[td->pos.side_to_move];
-            int mtg = limits->movestogo > 0 ? limits->movestogo : 25;
-            g_soft_limit_ms = t / mtg + inc * 3 / 4;
-            g_hard_limit_ms = t / 4 + inc;
-            if (g_hard_limit_ms > t - 40) g_hard_limit_ms = t > 40 ? t - 40 : 1;
+            int64_t overhead = 200;
+            int64_t avail = (t > overhead) ? (t - overhead) : (t / 2);
+            if (avail < 10) avail = 10;
+            int mtg = limits->movestogo > 0 ? limits->movestogo : 30;
+            g_soft_limit_ms = avail / mtg + inc * 2 / 3;
+            g_hard_limit_ms = g_soft_limit_ms * 3;
+            if (g_hard_limit_ms > avail / 3) g_hard_limit_ms = avail / 3;
+            if (g_hard_limit_ms < 15) g_hard_limit_ms = 15;
             if (g_soft_limit_ms > g_hard_limit_ms) g_soft_limit_ms = g_hard_limit_ms;
         } else {
             g_hard_limit_ms = 0;
