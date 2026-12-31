@@ -22,7 +22,11 @@ ifeq ($(DEBUG), 1)
         CONFIG = debug-nosan
     endif
 else
-    CFLAGS = $(CFLAGS_COMMON) -O3 -march=native -DNDEBUG
+    ifeq ($(PORTABLE), 1)
+        CFLAGS = $(CFLAGS_COMMON) -O3 -DNDEBUG
+    else
+        CFLAGS = $(CFLAGS_COMMON) -O3 -march=native -DNDEBUG
+    endif
     CONFIG = release
 endif
 

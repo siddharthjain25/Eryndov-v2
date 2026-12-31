@@ -17,9 +17,9 @@ WORKDIR /app
 # Copy the entire Eryndov-v2 repository into the container
 COPY . /app/eryndov
 
-# Compile Eryndov-v2 UCI engine (C11)
+# Compile Eryndov-v2 UCI engine (C11, portable build to avoid build-vs-runtime CPU SIGILL on Render)
 WORKDIR /app/eryndov
-RUN make clean && make release && chmod +x /app/eryndov/eryndov
+RUN make clean && make release PORTABLE=1 SSE4=1 && chmod +x /app/eryndov/eryndov
 
 # Clone the official Lichess Bot
 WORKDIR /app
