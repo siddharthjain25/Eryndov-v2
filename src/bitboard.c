@@ -67,6 +67,7 @@ static uint64_t rook_mask(int sq) {
     return mask;
 }
 
+#ifndef USE_PEXT
 static uint64_t prng_state = 1070372ULL;
 static uint64_t rand64(void) {
     prng_state ^= prng_state >> 12;
@@ -78,6 +79,7 @@ static uint64_t rand64(void) {
 static uint64_t rand64_sparse(void) {
     return rand64() & rand64() & rand64();
 }
+#endif
 
 static void init_magics(Magic magics[64], uint64_t *table, bool is_rook) {
     static const int b_dirs[4][2] = {{1,1},{1,-1},{-1,1},{-1,-1}};
