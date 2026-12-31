@@ -39,7 +39,7 @@ ifeq ($(AVX512), 1)
     CFLAGS += -mavx512f -mavx512bw -mavx512vnni -mavx512vbmi2 -DUSE_AVX512
 endif
 ifeq ($(AVX2), 1)
-    CFLAGS += -mavx2 -mfma -mavxvnni -DUSE_AVX2
+    CFLAGS += -mavx -mfma -mavx2 -DUSE_AVX2
 endif
 ifeq ($(SSE4), 1)
     CFLAGS += -msse4.1 -DUSE_SSE4
