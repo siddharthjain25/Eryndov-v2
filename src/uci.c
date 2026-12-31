@@ -133,6 +133,7 @@ void uci_loop(void) {
             printf("option name MultiPV type spin default 1 min 1 max 64\n");
             printf("option name SyzygyPath type string default <empty>\n");
             printf("option name UCI_Chess960 type check default false\n");
+            printf("option name Move Overhead type spin default 100 min 0 max 5000\n");
             printf("option name EvalFile type string default <empty>\n");
             printf("uciok\n");
             fflush(stdout);
@@ -155,6 +156,8 @@ void uci_loop(void) {
                     chess960 = (strcmp(val, "true") == 0);
                 } else if (strncmp(name, "SyzygyPath", 10) == 0) {
                     syzygy_init(val);
+                } else if (strncmp(name, "Move Overhead", 13) == 0) {
+                    search_set_move_overhead(atoi(val));
                 } else if (strncmp(name, "EvalFile", 8) == 0) {
                     nnue_load(val);
                 }

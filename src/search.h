@@ -11,6 +11,7 @@
 #define SCORE_NONE      32000
 
 void search_init(void);
+void search_set_move_overhead(int ms);
 void search_stop(void);
 bool search_is_stopped(void);
 void search_worker(ThreadData *td, const SearchLimits *limits);

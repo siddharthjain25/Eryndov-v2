@@ -17,6 +17,13 @@ static atomic_bool g_stop_search = false;
 static int64_t g_start_time_ms = 0;
 static int64_t g_hard_limit_ms = 0;
 static int64_t g_soft_limit_ms = 0;
+static int64_t g_move_overhead_ms = 100;
+
+void search_set_move_overhead(int ms) {
+    if (ms < 0) ms = 0;
+    if (ms > 5000) ms = 5000;
+    g_move_overhead_ms = ms;
+}
 static int     LMRQuietTable[64][64];
 static int     LMRCapTable[64][64];
 
@@ -663,13 +670,17 @@ void search_worker(ThreadData *td, const SearchLimits *limits) {
         } else if (limits->time[td->pos.side_to_move] > 0) {
             int64_t t = limits->time[td->pos.side_to_move];
             int64_t inc = limits->inc[td->pos.side_to_move];
-            int64_t overhead = 200;
-            int64_t avail = (t > overhead) ? (t - overhead) : (t / 2);
+            int64_t overhead = g_move_overhead_ms;
+            int64_t avail = (t > overhead) ? (t - overhead) : (t / 4);
             if (avail < 10) avail = 10;
-            int mtg = limits->movestogo > 0 ? limits->movestogo : 30;
-            g_soft_limit_ms = avail / mtg + inc * 2 / 3;
-            g_hard_limit_ms = g_soft_limit_ms * 3;
-            if (g_hard_limit_ms > avail / 3) g_hard_limit_ms = avail / 3;
+            int mtg = limits->movestogo > 0 ? limits->movestogo : 45;
+            g_soft_limit_ms = (avail / mtg) * 3 / 4 + inc * 2 / 3;
+            if (t < 10000) {
+                g_soft_limit_ms = g_soft_limit_ms * 3 / 4;
+            }
+            g_hard_limit_ms = g_soft_limit_ms * 5 / 2;
+            int64_t max_frac = (t < 10000) ? (avail / 5) : (avail / 4);
+            if (g_hard_limit_ms > max_frac) g_hard_limit_ms = max_frac;
             if (g_hard_limit_ms < 15) g_hard_limit_ms = 15;
             if (g_soft_limit_ms > g_hard_limit_ms) g_soft_limit_ms = g_hard_limit_ms;
         } else {
