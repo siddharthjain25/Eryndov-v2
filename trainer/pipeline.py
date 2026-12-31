@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 
 from checkpoint import CheckpointManager
+from finetune import finetune_v19
 
 
 def run_datagen(engine_bin: str, eval_file: str, out_file: Path, games: int, depth: int, threads: int) -> None:
@@ -65,22 +66,28 @@ def main() -> int:
         run_datagen(engine_bin, current_nnue, step_data, args.games_per_step, args.depth, args.threads)
 
         sample_count = sum(1 for _ in step_data.open("r", encoding="utf-8")) if step_data.exists() else 0
+
+        # Warm-start fine-tune current v19 .nnue on the newly generated self-play data
+        candidate_nnue = work_dir / f"candidate_step_{step:06d}.nnue"
+        ft_stats = finetune_v19(Path(current_nnue), step_data, candidate_nnue, epochs=2, lr=1e-4)
         elapsed = time.monotonic() - t0
 
         metrics = {
             "games": args.games_per_step,
             "depth": args.depth,
             "samples": sample_count,
+            "finetune": ft_stats,
             "elapsed_sec": round(elapsed, 2),
             "data_file": str(step_data),
         }
 
         exported = ckpt_mgr.save_checkpoint(
             step=step,
-            nnue_src_path=current_nnue,
+            nnue_src_path=str(candidate_nnue),
             metrics=metrics,
             is_best=(step == start_step and latest is None),
         )
+        candidate_nnue.unlink(missing_ok=True)
         current_nnue = str(exported)
         kept = [p.name for p in sorted(ckpt_mgr.nnue_dir.glob("eryndov_step_*.nnue"))]
         print(f"[ckpt] Step {step} saved ({sample_count} samples in {elapsed:.1f}s). Retained NNUEs: {kept}", flush=True)
