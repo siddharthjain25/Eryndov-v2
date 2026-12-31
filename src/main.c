@@ -8,6 +8,7 @@
 #include "thread.h"
 #include "search.h"
 #include "uci.h"
+#include "datagen.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -36,6 +37,13 @@ int main(int argc, char **argv) {
             goto cleanup;
         } else if (strcmp(argv[i], "--eval-test") == 0 && i + 1 < argc) {
             eval_test_file(argv[++i]);
+            goto cleanup;
+        } else if (strcmp(argv[i], "--datagen") == 0 && i + 3 < argc) {
+            const char *out = argv[++i];
+            int games = atoi(argv[++i]);
+            int depth = atoi(argv[++i]);
+            int nth = (i + 1 < argc && argv[i + 1][0] != '-') ? atoi(argv[++i]) : 1;
+            datagen_run(out, games, depth, nth);
             goto cleanup;
         } else if (strcmp(argv[i], "--nnue-selftest") == 0) {
             int steps = (i + 1 < argc) ? atoi(argv[++i]) : 20000;

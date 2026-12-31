@@ -57,7 +57,8 @@ endif
 
 SRCS = src/main.c src/bitboard.c src/position.c src/movegen.c \
        src/cuckoo.c src/perft.c src/nnue.c src/tt.c src/endgame.c \
-       src/syzygy.c src/numa.c src/thread.c src/search.c src/uci.c
+       src/syzygy.c src/numa.c src/thread.c src/search.c src/uci.c \
+       src/datagen.c
 
 OBJDIR = build/$(CONFIG)
 OBJS = $(patsubst src/%.c,$(OBJDIR)/%.o,$(SRCS))

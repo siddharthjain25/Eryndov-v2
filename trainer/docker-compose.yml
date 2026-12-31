@@ -1,0 +1,9 @@
+services:
+  eryndov-v2-trainer:
+    build:
+      context: ..
+      dockerfile: trainer/Dockerfile
+    container_name: eryndov-v2-trainer
+    volumes:
+      - ./work:/app/trainer/work
+    restart: unless-stopped

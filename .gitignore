@@ -7,3 +7,4 @@ eryndov-debug-nosan
 eryndov-scalar
 *.log
 *.pgn
+trainer/work/
