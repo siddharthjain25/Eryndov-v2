@@ -29,7 +29,7 @@ typedef struct {
 } DatagenWorker;
 
 static void pos_to_fen(const Position *pos, char *buf) {
-    static const char pc_char[12] = "PNBRQKpnbrqk";
+    static const char pc_char[] = "PNBRQKpnbrqk";
     char *p = buf;
     for (int r = 7; r >= 0; r--) {
         int empty = 0;
