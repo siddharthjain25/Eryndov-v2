@@ -43,12 +43,12 @@ challenge:
 matchmaking:
   allow_matchmaking: true
   allow_during_games: false
-  challenge_timeout: 30
+  challenge_timeout: 10            # Wait 10 min idle before challenging (prevents 429 rate limits)
   challenge_variant: "random"
-  challenge_mode: "casual"
+  challenge_mode: "rated"
   opponent_rating_difference: 300
   rating_preference: "none"
-  challenge_filter: none
+  challenge_filter: "coarse"       # Avoid re-challenging bots that decline (reduces API spam)
   include_challenge_block_list: false
   challenge_initial_time:
     - 180
