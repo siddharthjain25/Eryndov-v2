@@ -19,7 +19,7 @@ int main(int argc, char **argv) {
     cuckoo_init();
     numa_init();
     search_init();
-    tt_resize(64);
+    tt_resize(32);
     threads_init(1);
 
     for (int i = 1; i < argc; i++) {

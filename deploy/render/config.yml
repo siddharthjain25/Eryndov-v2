@@ -11,7 +11,7 @@ engine:
   uci_options:
     EvalFile: "/app/eryndov/eryndov.nnue"
     Threads: 1
-    Hash: 64
+    Hash: 32
     UCI_Chess960: false
 
 abort_time: 20

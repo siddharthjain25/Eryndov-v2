@@ -5,6 +5,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #define NNUE_THREAT_INPUTS (NNUE_THREAT_FEATURES + NNUE_PAWN_PAIR_FEATURES)
 
@@ -16,7 +20,8 @@
  * + 17 pawn partners). */
 #define NNUE_MAX_TOUCHED 256
 
-static NNUEWeights *g_weights = NULL;
+static const NNUEWeights *g_weights = NULL;
+static size_t g_weights_size = 0;
 
 /* ------------------------------------------------------------------------ */
 /* Threat feature tables (port of PnnThreatInputs.cpp InitThreatInputs)      */
@@ -601,31 +606,31 @@ static int32_t forward(const Position *pos, const NNUEAccumulator *acc) {
 
 bool nnue_load(const char *path) {
     init_threat_tables();
-    FILE *f = fopen(path, "rb");
-    if (!f) return false;
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return false;
 
-    NNUEWeights *w = aligned_alloc(64, sizeof(NNUEWeights));
-    if (!w) {
-        fclose(f);
+    struct stat st;
+    if (fstat(fd, &st) != 0 || (size_t)st.st_size != sizeof(NNUEWeights)) {
+        close(fd);
         return false;
     }
 
-    size_t read_bytes = fread(w, 1, sizeof(NNUEWeights), f);
-    fclose(f);
+    void *mapped = mmap(NULL, sizeof(NNUEWeights), PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (mapped == MAP_FAILED) return false;
 
-    if (read_bytes != sizeof(NNUEWeights)) {
-        free(w);
-        return false;
-    }
-
-    free(g_weights);
-    g_weights = w;
+    nnue_free();
+    g_weights = (const NNUEWeights *)mapped;
+    g_weights_size = sizeof(NNUEWeights);
     return true;
 }
 
 void nnue_free(void) {
-    free(g_weights);
-    g_weights = NULL;
+    if (g_weights) {
+        munmap((void *)g_weights, g_weights_size);
+        g_weights = NULL;
+        g_weights_size = 0;
+    }
 }
 
 void nnue_cache_init(AccumulatorCache *cache) {
