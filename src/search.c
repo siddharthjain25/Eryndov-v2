@@ -541,7 +541,7 @@ static int32_t negamax(ThreadData *td, const SearchLimits *limits,
                 int lmp_limit = (3 + depth * depth) / (improving ? 1 : 2);
                 if (!pawn_endgame && depth <= 5 && moves_searched >= lmp_limit) { STAT_INC(lmp_prunes); break; }
                 if (!pawn_endgame && depth <= 4 && scores[i] < -2000 * depth) continue;
-                if (depth <= 4 && static_eval + 100 * depth <= alpha) continue;
+                if (!pawn_endgame && depth <= 4 && static_eval + 100 * depth <= alpha) continue;
             } else if (depth <= 6 && !see_ge(pos, m, -90 * depth)) {
                 continue;
             }
@@ -578,7 +578,7 @@ static int32_t negamax(ThreadData *td, const SearchLimits *limits,
         Piece moved_pc = (Piece)pos->mailbox[move_from(m)];
         if (ext == 0 && depth < 12 && piece_type(moved_pc) == PAWN) {
             int r = sq_rank(move_to(m));
-            if (r == 6 || r == 1) ext = 1;
+            if (r == 6 || r == 1 || (pawn_endgame && (r == 5 || r == 2))) ext = 1;
         }
         td->ss[ply].moved_piece = (uint8_t)moved_pc;
         td->ss[ply].moved_to = (uint8_t)move_to(m);
@@ -603,6 +603,7 @@ static int32_t negamax(ThreadData *td, const SearchLimits *limits,
                     if (cutnode) r += 2928;
                     if (!improving) r += 608;
                     if (gives_check) r -= 1136;
+                    if (pawn_endgame) r -= 1024;
                     int32_t hist = td->history[pos->side_to_move ^ 1][move_from(m)][move_to(m)]
                                  + get_cont_hist(td, ply, moved_pc, move_to(m));
                     r -= hist / 8;

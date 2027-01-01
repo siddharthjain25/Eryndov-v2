@@ -1,4 +1,5 @@
 #include "datagen.h"
+#include "bitboard.h"
 #include "position.h"
 #include "movegen.h"
 #include "search.h"
@@ -67,6 +68,67 @@ static uint64_t xorshift64(uint64_t *s) {
     return x;
 }
 
+static bool generate_pawn_endgame_fen(uint64_t *rng, char *buf) {
+    int board[64];
+    for (int i = 0; i < 64; i++) board[i] = -1;
+
+    /* Place kings not adjacent to each other */
+    int wk = (int)(xorshift64(rng) % 64);
+    int bk;
+    do {
+        bk = (int)(xorshift64(rng) % 64);
+    } while (bk == wk || (abs((wk & 7) - (bk & 7)) <= 1 && abs((wk >> 3) - (bk >> 3)) <= 1));
+    board[wk] = 5;  /* WHITE KING */
+    board[bk] = 11; /* BLACK KING */
+
+    /* Place 3 to 6 pawns per side on ranks 2..7 (indices 8..55) */
+    int wp = 3 + (int)(xorshift64(rng) % 4);
+    int bp = wp + (int)(xorshift64(rng) % 3) - 1;
+    if (bp < 2) bp = 2;
+    if (bp > 6) bp = 6;
+
+    for (int i = 0; i < wp; i++) {
+        int sq;
+        int tries = 0;
+        do {
+            sq = 8 + (int)(xorshift64(rng) % 48);
+            tries++;
+        } while (board[sq] != -1 && tries < 64);
+        if (board[sq] != -1) return false;
+        board[sq] = 0; /* WHITE PAWN */
+    }
+    for (int i = 0; i < bp; i++) {
+        int sq;
+        int tries = 0;
+        do {
+            sq = 8 + (int)(xorshift64(rng) % 48);
+            tries++;
+        } while (board[sq] != -1 && tries < 64);
+        if (board[sq] != -1) return false;
+        board[sq] = 6; /* BLACK PAWN */
+    }
+
+    static const char pc_char[] = "PNBRQKpnbrqk";
+    char *p = buf;
+    for (int r = 7; r >= 0; r--) {
+        int empty = 0;
+        for (int f = 0; f < 8; f++) {
+            int pc = board[r * 8 + f];
+            if (pc == -1) {
+                empty++;
+            } else {
+                if (empty) { *p++ = (char)('0' + empty); empty = 0; }
+                *p++ = pc_char[pc];
+            }
+        }
+        if (empty) *p++ = (char)('0' + empty);
+        if (r > 0) *p++ = '/';
+    }
+    bool wtm = (xorshift64(rng) & 1) == 0;
+    sprintf(p, " %c - - 0 1", wtm ? 'w' : 'b');
+    return true;
+}
+
 static void *datagen_worker_fn(void *arg) {
     DatagenWorker *w = (DatagenWorker *)arg;
     ThreadData *td = calloc(1, sizeof(ThreadData));
@@ -74,7 +136,7 @@ static void *datagen_worker_fn(void *arg) {
     td->thread_id = w->worker_id + 1; /* non-zero: silent (no UCI info spam) */
     nnue_cache_init(&td->acc_cache);
 
-    GameSample *samples = calloc(256, sizeof(GameSample));
+    GameSample *samples = calloc(400, sizeof(GameSample));
     uint64_t rng = 0x9E3779B97F4A7C15ULL ^ (uint64_t)(w->worker_id + 1) * 0xBF58476D1CE4E5B9ULL ^ (uint64_t)time(NULL);
 
     SearchLimits limits = {0};
@@ -84,24 +146,42 @@ static void *datagen_worker_fn(void *arg) {
         int g = atomic_fetch_add(w->games_done, 1);
         if (g >= w->total_games) break;
 
-        pos_set_fen(&td->pos, "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", false);
         int n_samples = 0;
-
-        /* 6 random opening plies for position diversity */
         bool aborted = false;
-        for (int p = 0; p < 6; p++) {
-            MoveList list;
-            movegen_legal(&td->pos, &list);
-            if (list.count == 0) { aborted = true; break; }
-            Move m = list.moves[xorshift64(&rng) % (uint64_t)list.count];
-            pos_do_move(&td->pos, m);
+
+        /* 15% of games start from random king-and-pawn endgames for NNUE endgame accuracy */
+        if ((g % 20) < 3) {
+            char kp_fen[128];
+            bool ok = false;
+            for (int tries = 0; tries < 16; tries++) {
+                if (!generate_pawn_endgame_fen(&rng, kp_fen)) continue;
+                pos_set_fen(&td->pos, kp_fen, false);
+                /* Ensure side not to move is not in check (illegal position) */
+                Color them = (Color)(td->pos.side_to_move ^ 1);
+                Square their_king = lsb(td->pos.by_type[KING] & td->pos.by_color[them]);
+                if (!pos_is_square_attacked(&td->pos, their_king, td->pos.side_to_move)) {
+                    ok = true;
+                    break;
+                }
+            }
+            if (!ok) continue;
+        } else {
+            pos_set_fen(&td->pos, "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", false);
+            /* 6 random opening plies for position diversity */
+            for (int p = 0; p < 6; p++) {
+                MoveList list;
+                movegen_legal(&td->pos, &list);
+                if (list.count == 0) { aborted = true; break; }
+                Move m = list.moves[xorshift64(&rng) % (uint64_t)list.count];
+                pos_do_move(&td->pos, m);
+            }
+            if (aborted) continue;
         }
-        if (aborted) continue;
 
         double wdl = 0.5; /* White perspective: 1.0 = W win, 0.5 = draw, 0.0 = B win */
         int win_streak = 0;
 
-        for (int ply = 0; ply < 200; ply++) {
+        for (int ply = 0; ply < 400; ply++) {
             if (pos_is_draw(&td->pos, ply)) { wdl = 0.5; break; }
             MoveList list;
             movegen_legal(&td->pos, &list);
@@ -118,6 +198,9 @@ static void *datagen_worker_fn(void *arg) {
             td->seldepth = 0;
             td->best_move = list.moves[0];
             td->best_score = 0;
+            bool is_pawn_eg = (((td->pos.by_color[WHITE] | td->pos.by_color[BLACK]) &
+                                ~(td->pos.by_type[PAWN] | td->pos.by_type[KING])) == 0);
+            limits.depth = is_pawn_eg ? (w->depth + 2) : w->depth;
             search_reset_stop();
             search_worker(td, &limits);
 
@@ -126,7 +209,7 @@ static void *datagen_worker_fn(void *arg) {
             bool is_cap = (td->pos.mailbox[move_to(best)] != NO_PIECE || move_type(best) == MOVE_EP);
 
             /* Record quiet, non-check positions for clean NNUE training */
-            if (!td->pos.st->checkers && !is_cap && n_samples < 256 && sc > -SCORE_MATE_MAX && sc < SCORE_MATE_MAX) {
+            if (!td->pos.st->checkers && !is_cap && n_samples < 400 && sc > -SCORE_MATE_MAX && sc < SCORE_MATE_MAX) {
                 pos_to_fen(&td->pos, samples[n_samples].fen);
                 samples[n_samples].score = sc;
                 samples[n_samples].stm = td->pos.side_to_move;
