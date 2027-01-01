@@ -160,39 +160,113 @@ static inline void simd_acc_update_i8_batch(int16_t *dst, const int16_t *src,
                                             const int8_t *const *add_ptrs, int n_add,
                                             int len) {
 #if defined(NNUE_USE_AVX2)
-    for (int i = 0; i < len; i += 16) {
-        __m256i acc = _mm256_loadu_si256((const __m256i *)(src + i));
+    for (int i = 0; i < len; i += 64) {
+        __m256i a0 = _mm256_loadu_si256((const __m256i *)(src + i));
+        __m256i a1 = _mm256_loadu_si256((const __m256i *)(src + i + 16));
+        __m256i a2 = _mm256_loadu_si256((const __m256i *)(src + i + 32));
+        __m256i a3 = _mm256_loadu_si256((const __m256i *)(src + i + 48));
         for (int k = 0; k < n_sub; k++) {
-            __m128i s8 = _mm_loadu_si128((const __m128i *)(sub_ptrs[k] + i));
-            acc = _mm256_sub_epi16(acc, _mm256_cvtepi8_epi16(s8));
+            const int8_t *p = sub_ptrs[k] + i;
+            a0 = _mm256_sub_epi16(a0, _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)(p))));
+            a1 = _mm256_sub_epi16(a1, _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)(p + 16))));
+            a2 = _mm256_sub_epi16(a2, _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)(p + 32))));
+            a3 = _mm256_sub_epi16(a3, _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)(p + 48))));
         }
         for (int k = 0; k < n_add; k++) {
-            __m128i s8 = _mm_loadu_si128((const __m128i *)(add_ptrs[k] + i));
-            acc = _mm256_add_epi16(acc, _mm256_cvtepi8_epi16(s8));
+            const int8_t *p = add_ptrs[k] + i;
+            a0 = _mm256_add_epi16(a0, _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)(p))));
+            a1 = _mm256_add_epi16(a1, _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)(p + 16))));
+            a2 = _mm256_add_epi16(a2, _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)(p + 32))));
+            a3 = _mm256_add_epi16(a3, _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)(p + 48))));
         }
-        _mm256_storeu_si256((__m256i *)(dst + i), acc);
+        _mm256_storeu_si256((__m256i *)(dst + i),      a0);
+        _mm256_storeu_si256((__m256i *)(dst + i + 16), a1);
+        _mm256_storeu_si256((__m256i *)(dst + i + 32), a2);
+        _mm256_storeu_si256((__m256i *)(dst + i + 48), a3);
     }
 #elif defined(NNUE_USE_NEON)
-    for (int i = 0; i < len; i += 16) {
-        int16x8_t lo = vld1q_s16(src + i);
-        int16x8_t hi = vld1q_s16(src + i + 8);
+    for (int i = 0; i < len; i += 32) {
+        int16x8_t a0 = vld1q_s16(src + i);
+        int16x8_t a1 = vld1q_s16(src + i + 8);
+        int16x8_t a2 = vld1q_s16(src + i + 16);
+        int16x8_t a3 = vld1q_s16(src + i + 24);
         for (int k = 0; k < n_sub; k++) {
-            int8x16_t s = vld1q_s8(sub_ptrs[k] + i);
-            lo = vsubq_s16(lo, vmovl_s8(vget_low_s8(s)));
-            hi = vsubq_s16(hi, vmovl_s8(vget_high_s8(s)));
+            const int8_t *p = sub_ptrs[k] + i;
+            int8x16_t s0 = vld1q_s8(p);
+            int8x16_t s1 = vld1q_s8(p + 16);
+            a0 = vsubq_s16(a0, vmovl_s8(vget_low_s8(s0)));
+            a1 = vsubq_s16(a1, vmovl_s8(vget_high_s8(s0)));
+            a2 = vsubq_s16(a2, vmovl_s8(vget_low_s8(s1)));
+            a3 = vsubq_s16(a3, vmovl_s8(vget_high_s8(s1)));
         }
         for (int k = 0; k < n_add; k++) {
-            int8x16_t s = vld1q_s8(add_ptrs[k] + i);
-            lo = vaddq_s16(lo, vmovl_s8(vget_low_s8(s)));
-            hi = vaddq_s16(hi, vmovl_s8(vget_high_s8(s)));
+            const int8_t *p = add_ptrs[k] + i;
+            int8x16_t s0 = vld1q_s8(p);
+            int8x16_t s1 = vld1q_s8(p + 16);
+            a0 = vaddq_s16(a0, vmovl_s8(vget_low_s8(s0)));
+            a1 = vaddq_s16(a1, vmovl_s8(vget_high_s8(s0)));
+            a2 = vaddq_s16(a2, vmovl_s8(vget_low_s8(s1)));
+            a3 = vaddq_s16(a3, vmovl_s8(vget_high_s8(s1)));
         }
-        vst1q_s16(dst + i, lo);
-        vst1q_s16(dst + i + 8, hi);
+        vst1q_s16(dst + i,      a0);
+        vst1q_s16(dst + i + 8,  a1);
+        vst1q_s16(dst + i + 16, a2);
+        vst1q_s16(dst + i + 24, a3);
     }
 #else
     for (int i = 0; i < len; i++) {
         int16_t acc = src[i];
         for (int k = 0; k < n_sub; k++) acc = (int16_t)(acc - sub_ptrs[k][i]);
+        for (int k = 0; k < n_add; k++) acc = (int16_t)(acc + add_ptrs[k][i]);
+        dst[i] = acc;
+    }
+#endif
+}
+
+static inline void simd_acc_sum_i8_batch(int16_t *dst,
+                                         const int8_t *const *add_ptrs, int n_add,
+                                         int len) {
+#if defined(NNUE_USE_AVX2)
+    for (int i = 0; i < len; i += 64) {
+        __m256i a0 = _mm256_setzero_si256();
+        __m256i a1 = _mm256_setzero_si256();
+        __m256i a2 = _mm256_setzero_si256();
+        __m256i a3 = _mm256_setzero_si256();
+        for (int k = 0; k < n_add; k++) {
+            const int8_t *p = add_ptrs[k] + i;
+            a0 = _mm256_add_epi16(a0, _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)(p))));
+            a1 = _mm256_add_epi16(a1, _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)(p + 16))));
+            a2 = _mm256_add_epi16(a2, _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)(p + 32))));
+            a3 = _mm256_add_epi16(a3, _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)(p + 48))));
+        }
+        _mm256_storeu_si256((__m256i *)(dst + i),      a0);
+        _mm256_storeu_si256((__m256i *)(dst + i + 16), a1);
+        _mm256_storeu_si256((__m256i *)(dst + i + 32), a2);
+        _mm256_storeu_si256((__m256i *)(dst + i + 48), a3);
+    }
+#elif defined(NNUE_USE_NEON)
+    for (int i = 0; i < len; i += 32) {
+        int16x8_t a0 = vdupq_n_s16(0);
+        int16x8_t a1 = vdupq_n_s16(0);
+        int16x8_t a2 = vdupq_n_s16(0);
+        int16x8_t a3 = vdupq_n_s16(0);
+        for (int k = 0; k < n_add; k++) {
+            const int8_t *p = add_ptrs[k] + i;
+            int8x16_t s0 = vld1q_s8(p);
+            int8x16_t s1 = vld1q_s8(p + 16);
+            a0 = vaddq_s16(a0, vmovl_s8(vget_low_s8(s0)));
+            a1 = vaddq_s16(a1, vmovl_s8(vget_high_s8(s0)));
+            a2 = vaddq_s16(a2, vmovl_s8(vget_low_s8(s1)));
+            a3 = vaddq_s16(a3, vmovl_s8(vget_high_s8(s1)));
+        }
+        vst1q_s16(dst + i,      a0);
+        vst1q_s16(dst + i + 8,  a1);
+        vst1q_s16(dst + i + 16, a2);
+        vst1q_s16(dst + i + 24, a3);
+    }
+#else
+    for (int i = 0; i < len; i++) {
+        int16_t acc = 0;
         for (int k = 0; k < n_add; k++) acc = (int16_t)(acc + add_ptrs[k][i]);
         dst[i] = acc;
     }

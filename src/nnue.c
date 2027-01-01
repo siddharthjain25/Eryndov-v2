@@ -412,14 +412,16 @@ static void refresh_piece(const TBoard *b, Color c, AccumulatorCache *cache, int
 
 static void refresh_threats(const TBoard *b, Color c, int16_t *out) {
     uint32_t recs[NNUE_MAX_TOUCHED * 4];
+    const int8_t *add_ptrs[NNUE_MAX_TOUCHED * 4];
     int n = collect_all_records(b, recs);
     Orientation o = orientation_of(c, tb_king(b, c));
-    memset(out, 0, NNUE_L1_SIZE * sizeof(int16_t));
+    int n_add = 0;
     for (int i = 0; i < n; i++) {
         uint32_t idx = record_feature(recs[i], o);
         if (idx < NNUE_THREAT_INPUTS)
-            simd_acc_add_i8_to_i16(out, g_weights->ft_threat_weights + (size_t)idx * NNUE_L1_SIZE, NNUE_L1_SIZE);
+            add_ptrs[n_add++] = g_weights->ft_threat_weights + (size_t)idx * NNUE_L1_SIZE;
     }
+    simd_acc_sum_i8_batch(out, add_ptrs, n_add, NNUE_L1_SIZE);
 }
 
 static void refresh_board(const TBoard *b, NNUEAccumulator *acc, AccumulatorCache *cache, Color c) {
