@@ -527,6 +527,8 @@ static int32_t negamax(ThreadData *td, const SearchLimits *limits,
     int quiets_count = 0;
     bool tt_capture = (tt_move != MOVE_NONE) &&
                       (pos->mailbox[move_to(tt_move)] != NO_PIECE || move_type(tt_move) == MOVE_EP);
+    bool pawn_endgame = (((pos->by_color[WHITE] | pos->by_color[BLACK]) &
+                          ~(pos->by_type[PAWN] | pos->by_type[KING])) == 0);
 
     for (int i = 0; i < list.count; i++) {
         Move m = pick_next_move(&list, scores, i);
@@ -537,8 +539,8 @@ static int32_t negamax(ThreadData *td, const SearchLimits *limits,
         if (!pv_node && !in_check && moves_searched > 0) {
             if (!is_capture) {
                 int lmp_limit = (3 + depth * depth) / (improving ? 1 : 2);
-                if (depth <= 5 && moves_searched >= lmp_limit) { STAT_INC(lmp_prunes); break; }
-                if (depth <= 4 && scores[i] < -2000 * depth) continue;
+                if (!pawn_endgame && depth <= 5 && moves_searched >= lmp_limit) { STAT_INC(lmp_prunes); break; }
+                if (!pawn_endgame && depth <= 4 && scores[i] < -2000 * depth) continue;
                 if (depth <= 4 && static_eval + 100 * depth <= alpha) continue;
             } else if (depth <= 6 && !see_ge(pos, m, -90 * depth)) {
                 continue;
@@ -574,6 +576,10 @@ static int32_t negamax(ThreadData *td, const SearchLimits *limits,
         }
 
         Piece moved_pc = (Piece)pos->mailbox[move_from(m)];
+        if (ext == 0 && depth < 12 && piece_type(moved_pc) == PAWN) {
+            int r = sq_rank(move_to(m));
+            if (r == 6 || r == 1) ext = 1;
+        }
         td->ss[ply].moved_piece = (uint8_t)moved_pc;
         td->ss[ply].moved_to = (uint8_t)move_to(m);
         pos_do_move(pos, m);
