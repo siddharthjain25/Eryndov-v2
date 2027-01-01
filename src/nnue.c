@@ -483,32 +483,60 @@ static void apply_step(const TBoard *after, const StateInfo *st, const StepDelta
     const int16_t *ft_w = g_weights->ft_piece_weights
                         + (size_t)king_bucket(c, ksq) * NNUE_PIECE_FEATURES * NNUE_L1_SIZE;
 
-    memcpy(dst->piece_acc[c], src->piece_acc[c], sizeof(dst->piece_acc[c]));
-    for (int i = 0; i < st->dirty_num; i++) {
-        Piece p = (Piece)st->dirty_pc[i];
-        if (st->dirty_from[i] != SQ_NONE) {
-            int idx = piece_feature_index(c, ksq, p, (Square)st->dirty_from[i]);
-            simd_acc_sub_i16(dst->piece_acc[c], ft_w + (size_t)idx * NNUE_L1_SIZE, NNUE_L1_SIZE);
-        }
-        if (st->dirty_to[i] != SQ_NONE) {
-            int idx = piece_feature_index(c, ksq, p, (Square)st->dirty_to[i]);
-            simd_acc_add_i16(dst->piece_acc[c], ft_w + (size_t)idx * NNUE_L1_SIZE, NNUE_L1_SIZE);
+    if (st->dirty_num == 1 && st->dirty_from[0] != SQ_NONE && st->dirty_to[0] != SQ_NONE) {
+        Piece p = (Piece)st->dirty_pc[0];
+        int sub_idx = piece_feature_index(c, ksq, p, (Square)st->dirty_from[0]);
+        int add_idx = piece_feature_index(c, ksq, p, (Square)st->dirty_to[0]);
+        simd_acc_copy_sub_add_i16(dst->piece_acc[c], src->piece_acc[c],
+                                  ft_w + (size_t)sub_idx * NNUE_L1_SIZE,
+                                  ft_w + (size_t)add_idx * NNUE_L1_SIZE,
+                                  NNUE_L1_SIZE);
+    } else if (st->dirty_num == 2 && st->dirty_from[0] != SQ_NONE && st->dirty_to[0] == SQ_NONE
+               && st->dirty_from[1] != SQ_NONE && st->dirty_to[1] != SQ_NONE) {
+        int sub1 = piece_feature_index(c, ksq, (Piece)st->dirty_pc[0], (Square)st->dirty_from[0]);
+        int sub2 = piece_feature_index(c, ksq, (Piece)st->dirty_pc[1], (Square)st->dirty_from[1]);
+        int add1 = piece_feature_index(c, ksq, (Piece)st->dirty_pc[1], (Square)st->dirty_to[1]);
+        simd_acc_copy_sub2_add_i16(dst->piece_acc[c], src->piece_acc[c],
+                                   ft_w + (size_t)sub1 * NNUE_L1_SIZE,
+                                   ft_w + (size_t)sub2 * NNUE_L1_SIZE,
+                                   ft_w + (size_t)add1 * NNUE_L1_SIZE,
+                                   NNUE_L1_SIZE);
+    } else {
+        memcpy(dst->piece_acc[c], src->piece_acc[c], sizeof(dst->piece_acc[c]));
+        for (int i = 0; i < st->dirty_num; i++) {
+            Piece p = (Piece)st->dirty_pc[i];
+            if (st->dirty_from[i] != SQ_NONE) {
+                int idx = piece_feature_index(c, ksq, p, (Square)st->dirty_from[i]);
+                simd_acc_sub_i16(dst->piece_acc[c], ft_w + (size_t)idx * NNUE_L1_SIZE, NNUE_L1_SIZE);
+            }
+            if (st->dirty_to[i] != SQ_NONE) {
+                int idx = piece_feature_index(c, ksq, p, (Square)st->dirty_to[i]);
+                simd_acc_add_i16(dst->piece_acc[c], ft_w + (size_t)idx * NNUE_L1_SIZE, NNUE_L1_SIZE);
+            }
         }
     }
 
     Orientation o = orientation_of(c, ksq);
-    memcpy(dst->threat_acc[c], src->threat_acc[c], sizeof(dst->threat_acc[c]));
+    const int8_t *sub_ptrs[NNUE_MAX_TOUCHED];
+    const int8_t *add_ptrs[NNUE_MAX_TOUCHED];
+    int n_sub = 0, n_add = 0;
     for (int i = 0; i < d->n_sub; i++) {
         if (d->sub[i] == REC_DEAD) continue;
         uint32_t idx = record_feature(d->sub[i], o);
         if (idx < NNUE_THREAT_INPUTS)
-            simd_acc_sub_i8_from_i16(dst->threat_acc[c], g_weights->ft_threat_weights + (size_t)idx * NNUE_L1_SIZE, NNUE_L1_SIZE);
+            sub_ptrs[n_sub++] = g_weights->ft_threat_weights + (size_t)idx * NNUE_L1_SIZE;
     }
     for (int i = 0; i < d->n_add; i++) {
         if (d->add[i] == REC_DEAD) continue;
         uint32_t idx = record_feature(d->add[i], o);
         if (idx < NNUE_THREAT_INPUTS)
-            simd_acc_add_i8_to_i16(dst->threat_acc[c], g_weights->ft_threat_weights + (size_t)idx * NNUE_L1_SIZE, NNUE_L1_SIZE);
+            add_ptrs[n_add++] = g_weights->ft_threat_weights + (size_t)idx * NNUE_L1_SIZE;
+    }
+    if (n_sub == 0 && n_add == 0) {
+        memcpy(dst->threat_acc[c], src->threat_acc[c], sizeof(dst->threat_acc[c]));
+    } else {
+        simd_acc_update_i8_batch(dst->threat_acc[c], src->threat_acc[c],
+                                 sub_ptrs, n_sub, add_ptrs, n_add, NNUE_L1_SIZE);
     }
     dst->computed[c] = true;
 }
