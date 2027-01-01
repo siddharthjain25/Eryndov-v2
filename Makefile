@@ -1,5 +1,5 @@
 CC ?= gcc
-CFLAGS_COMMON = -std=c11 -Wall -Wextra -Werror -MMD -MP -pthread -Isrc
+CFLAGS_COMMON = -std=c11 -Wall -Wextra -Werror -MMD -MP -pthread -Isrc -Isrc/fathom
 LDFLAGS = -pthread -lm
 
 # Configurations (each has its own object dir and binary, so switching never
@@ -57,11 +57,12 @@ endif
 
 SRCS = src/main.c src/bitboard.c src/position.c src/movegen.c \
        src/cuckoo.c src/perft.c src/nnue.c src/tt.c src/endgame.c \
-       src/syzygy.c src/numa.c src/thread.c src/search.c src/uci.c \
-       src/datagen.c
+       src/syzygy.c src/book.c src/numa.c src/thread.c src/search.c \
+       src/uci.c src/datagen.c
+FATHOM_OBJ = $(OBJDIR)/fathom_tbprobe.o
 
 OBJDIR = build/$(CONFIG)
-OBJS = $(patsubst src/%.c,$(OBJDIR)/%.o,$(SRCS))
+OBJS = $(patsubst src/%.c,$(OBJDIR)/%.o,$(SRCS)) $(FATHOM_OBJ)
 
 ifeq ($(CONFIG), release)
     TARGET = eryndov
@@ -93,6 +94,9 @@ $(TARGET): $(OBJS)
 
 $(OBJDIR)/%.o: src/%.c | $(OBJDIR)
 	$(CC) $(CFLAGS) -c $< -o $@
+
+$(FATHOM_OBJ): src/fathom/tbprobe.c | $(OBJDIR)
+	$(CC) $(CFLAGS) -Wno-error -Wno-unused-parameter -Wno-sign-compare -Wno-type-limits -c $< -o $@
 
 $(OBJDIR):
 	mkdir -p $@

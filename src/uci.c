@@ -1,4 +1,5 @@
 #include "uci.h"
+#include "book.h"
 #include "position.h"
 #include "movegen.h"
 #include "nnue.h"
@@ -137,6 +138,18 @@ static void handle_go(const Position *pos, char *line) {
     search_reset_stop();
     g_search_pos = *pos;
     g_search_pos.st = &g_search_pos.state_stack[pos->st - pos->state_stack];
+    if (!limits.infinite && !limits.depth && !limits.nodes && !limits.movetime && book_is_enabled()) {
+        Move bm = book_probe(pos);
+        if (bm != MOVE_NONE) {
+            char buf[8];
+            move_to_uci(pos, bm, buf);
+            printf("info string book move %s\n", buf);
+            printf("bestmove %s\n", buf);
+            fflush(stdout);
+            return;
+        }
+    }
+
     g_search_limits = limits;
     g_search_active = true;
     pthread_create(&g_search_thread, NULL, search_thread_entry, NULL);
@@ -157,6 +170,8 @@ void uci_loop(void) {
             printf("option name Threads type spin default 1 min 1 max 256\n");
             printf("option name MultiPV type spin default 1 min 1 max 64\n");
             printf("option name SyzygyPath type string default <empty>\n");
+            printf("option name OwnBook type check default false\n");
+            printf("option name BookFile type string default <empty>\n");
             printf("option name UCI_Chess960 type check default false\n");
             printf("option name Move Overhead type spin default 100 min 0 max 5000\n");
             printf("option name EvalFile type string default <empty>\n");
@@ -184,6 +199,10 @@ void uci_loop(void) {
                     chess960 = (strcmp(val, "true") == 0);
                 } else if (strncmp(name, "SyzygyPath", 10) == 0) {
                     syzygy_init(val);
+                } else if (strncmp(name, "OwnBook", 7) == 0) {
+                    book_set_enabled(strcmp(val, "true") == 0);
+                } else if (strncmp(name, "BookFile", 8) == 0) {
+                    book_load(val);
                 } else if (strncmp(name, "Move Overhead", 13) == 0) {
                     search_set_move_overhead(atoi(val));
                 } else if (strncmp(name, "EvalFile", 8) == 0) {

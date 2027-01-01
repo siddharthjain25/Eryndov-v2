@@ -13,6 +13,32 @@ engine:
     Threads: 1
     Hash: 32
     UCI_Chess960: false
+  online_moves:
+    max_out_of_book_moves: 10
+    max_retries: 2
+    max_depth: 12
+    lichess_cloud_analysis:
+      enabled: true
+      min_time: 10
+      move_overhead: 1000
+      min_depth: 20
+      min_knodes: 0
+    opening_explorer:
+      enabled: true
+      source: "masters"
+      player_name: ""
+      sort: "winrate"
+      min_time: 10
+      move_overhead: 1000
+      min_games: 10
+      only_without_book: false
+      use_for_variants: true
+    online_egtb:
+      enabled: true
+      min_time: 10
+      move_overhead: 1000
+      max_pieces: 7
+      source: "lichess"
 
 abort_time: 20
 fake_think_time: false
