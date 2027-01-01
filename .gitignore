@@ -7,4 +7,6 @@ eryndov-debug-nosan
 eryndov-scalar
 *.log
 *.pgn
+*.nnue
+*.nnue.bak
 trainer/work/
