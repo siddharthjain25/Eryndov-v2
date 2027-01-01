@@ -92,7 +92,14 @@ static inline void simd_acc_sub_i16(int16_t *dst, const int16_t *src, int len) {
 }
 
 static inline void simd_acc_add_i8_to_i16(int16_t *dst, const int8_t *src, int len) {
-#if defined(NNUE_USE_NEON)
+#if defined(NNUE_USE_AVX2)
+    for (int i = 0; i < len; i += 16) {
+        __m128i s8 = _mm_loadu_si128((const __m128i *)(src + i));
+        __m256i s16 = _mm256_cvtepi8_epi16(s8);
+        __m256i d16 = _mm256_loadu_si256((const __m256i *)(dst + i));
+        _mm256_storeu_si256((__m256i *)(dst + i), _mm256_add_epi16(d16, s16));
+    }
+#elif defined(NNUE_USE_NEON)
     for (int i = 0; i < len; i += 16) {
         int8x16_t s = vld1q_s8(src + i);
         int16x8_t lo = vmovl_s8(vget_low_s8(s));
@@ -108,7 +115,14 @@ static inline void simd_acc_add_i8_to_i16(int16_t *dst, const int8_t *src, int l
 }
 
 static inline void simd_acc_sub_i8_from_i16(int16_t *dst, const int8_t *src, int len) {
-#if defined(NNUE_USE_NEON)
+#if defined(NNUE_USE_AVX2)
+    for (int i = 0; i < len; i += 16) {
+        __m128i s8 = _mm_loadu_si128((const __m128i *)(src + i));
+        __m256i s16 = _mm256_cvtepi8_epi16(s8);
+        __m256i d16 = _mm256_loadu_si256((const __m256i *)(dst + i));
+        _mm256_storeu_si256((__m256i *)(dst + i), _mm256_sub_epi16(d16, s16));
+    }
+#elif defined(NNUE_USE_NEON)
     for (int i = 0; i < len; i += 16) {
         int8x16_t s = vld1q_s8(src + i);
         int16x8_t lo = vmovl_s8(vget_low_s8(s));
@@ -132,7 +146,22 @@ static inline void simd_pairwise_activate(const int16_t *piece_acc,
                                           const int16_t *threat_acc,
                                           uint8_t       *out,
                                           int            half_len) {
-#if defined(NNUE_USE_NEON)
+#if defined(NNUE_USE_AVX2)
+    const __m256i zero = _mm256_setzero_si256();
+    const __m256i maxv = _mm256_set1_epi16(255);
+    for (int i = 0; i < half_len; i += 16) {
+        __m256i a = _mm256_add_epi16(_mm256_loadu_si256((const __m256i *)(piece_acc + i)),
+                                     _mm256_loadu_si256((const __m256i *)(threat_acc + i)));
+        __m256i b = _mm256_add_epi16(_mm256_loadu_si256((const __m256i *)(piece_acc + i + half_len)),
+                                     _mm256_loadu_si256((const __m256i *)(threat_acc + i + half_len)));
+        a = _mm256_min_epi16(_mm256_max_epi16(a, zero), maxv);
+        b = _mm256_min_epi16(_mm256_max_epi16(b, zero), maxv);
+        __m256i prod = _mm256_srli_epi16(_mm256_mullo_epi16(a, b), 9);
+        __m256i packed = _mm256_packus_epi16(prod, prod);
+        packed = _mm256_permute4x64_epi64(packed, 0xD8);
+        _mm_storeu_si128((__m128i *)(out + i), _mm256_castsi256_si128(packed));
+    }
+#elif defined(NNUE_USE_NEON)
     int16x8_t zero = vdupq_n_s16(0);
     int16x8_t maxv = vdupq_n_s16(255);
     for (int i = 0; i < half_len; i += 8) {
@@ -161,6 +190,29 @@ static inline void simd_linear_l1_sparse(const uint8_t *in,
                                          int32_t       *out,
                                          int            in_len,
                                          int            out_len) {
+#if defined(NNUE_USE_AVX2)
+    if (out_len == 16) {
+        __m256i acc0 = _mm256_loadu_si256((const __m256i *)(biases));
+        __m256i acc1 = _mm256_loadu_si256((const __m256i *)(biases + 8));
+        const __m256i ones = _mm256_set1_epi16(1);
+        const uint32_t *in32 = (const uint32_t *)in;
+        int chunks = in_len / 4;
+        for (int c = 0; c < chunks; c++) {
+            if (in32[c] == 0) continue;
+            __m256i v = _mm256_set1_epi32((int)in32[c]);
+            const int8_t *wb = weights + c * 64;
+            __m256i w0 = _mm256_loadu_si256((const __m256i *)(wb));
+            __m256i w1 = _mm256_loadu_si256((const __m256i *)(wb + 32));
+            __m256i p0 = _mm256_maddubs_epi16(v, w0);
+            __m256i p1 = _mm256_maddubs_epi16(v, w1);
+            acc0 = _mm256_add_epi32(acc0, _mm256_madd_epi16(p0, ones));
+            acc1 = _mm256_add_epi32(acc1, _mm256_madd_epi16(p1, ones));
+        }
+        _mm256_storeu_si256((__m256i *)(out), acc0);
+        _mm256_storeu_si256((__m256i *)(out + 8), acc1);
+        return;
+    }
+#endif
     for (int o = 0; o < out_len; o++) {
         out[o] = biases[o];
     }
