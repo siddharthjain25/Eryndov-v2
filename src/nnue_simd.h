@@ -6,11 +6,11 @@
 
 /* Backend selection. -DNNUE_FORCE_SCALAR disables all SIMD paths (parity testing). */
 #if !defined(NNUE_FORCE_SCALAR)
-#  if defined(USE_AVX512)
+#  if defined(USE_AVX512) || (defined(__AVX512F__) && defined(__AVX512BW__) && defined(__AVX512VNNI__))
 #    define NNUE_USE_AVX512 1
-#  elif defined(USE_AVX2)
+#  elif defined(USE_AVX2) || defined(__AVX2__)
 #    define NNUE_USE_AVX2 1
-#  elif defined(USE_SSE4)
+#  elif defined(USE_SSE4) || defined(__SSE4_1__)
 #    define NNUE_USE_SSE4 1
 #  elif defined(USE_NEON) || defined(__ARM_NEON)
 #    define NNUE_USE_NEON 1
