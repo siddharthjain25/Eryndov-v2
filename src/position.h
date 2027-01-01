@@ -109,7 +109,7 @@ typedef struct Position {
     int      game_ply;
 
     StateInfo *st;
-    StateInfo  state_stack[MAX_PLY + 64];
+    StateInfo  state_stack[MAX_PLY + 512];
 } Position;
 
 static inline Color piece_color(Piece p) { return (Color)(p >= B_PAWN); }
