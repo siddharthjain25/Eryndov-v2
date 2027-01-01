@@ -10,12 +10,17 @@ RUN apt-get update && apt-get install -y \
     python3 \
     python3-pip \
     git \
+    curl \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 
 # Copy the entire Eryndov-v2 repository into the container
 COPY . /app/eryndov
+
+# Download latest NNUE weights from GitHub Releases
+ARG NNUE_URL="https://github.com/siddharthjain25/Eryndov-v2/releases/latest/download/eryndov.nnue"
+RUN curl -fL --retry 3 -o /app/eryndov/eryndov.nnue "$NNUE_URL"
 
 # Compile Eryndov-v2 UCI engine (matching old Eryndov x64-bmi2: -mavx -mfma -mavx2 -mbmi2)
 WORKDIR /app/eryndov
