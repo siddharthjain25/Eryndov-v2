@@ -70,9 +70,13 @@ else
     TARGET = eryndov-$(subst release-,,$(CONFIG))
 endif
 
-.PHONY: all release debug debug-nosan scalar clean
+.PHONY: all release debug debug-nosan scalar feats-lib clean
 
 all: release
+
+feats-lib:
+	mkdir -p build
+	$(CC) -std=c11 -O3 -fPIC -shared -Isrc -DNDEBUG src/bitboard.c src/position.c src/movegen.c src/cuckoo.c src/nnue.c -o build/liberyndov_feats.so -lm
 
 release:
 	$(MAKE) DEBUG=0 SCALAR=0 build-target

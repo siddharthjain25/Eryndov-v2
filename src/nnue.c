@@ -813,3 +813,66 @@ int nnue_incremental_selftest(int steps_per_fen) {
            checks, incr_steps, mismatches);
     return (int)mismatches;
 }
+
+/* ------------------------------------------------------------------------ */
+/* Feature extraction C API for external GPU trainer (ctypes)               */
+/* ------------------------------------------------------------------------ */
+
+void nnue_feats_init(void) {
+    bitboard_init();
+    init_threat_tables();
+}
+
+int nnue_extract_fen_features(const char *fen,
+                              int32_t *stm_piece, int32_t *nstm_piece,
+                              int32_t *stm_threat, int32_t *nstm_threat,
+                              int32_t *out_bkt, float *phase_sc) {
+    Position pos;
+    pos_set_fen(&pos, fen, false);
+    TBoard tb;
+    tboard_from_pos(&tb, &pos);
+
+    Color stm = pos.side_to_move;
+    Color nstm = (Color)(stm ^ 1);
+    Square k_stm = tb_king(&tb, stm);
+    Square k_nstm = tb_king(&tb, nstm);
+
+    const int32_t p_pad = NNUE_KING_BUCKETS * NNUE_PIECE_FEATURES;
+    const int32_t t_pad = NNUE_THREAT_INPUTS;
+    for (int i = 0; i < 32; i++) { stm_piece[i] = p_pad; nstm_piece[i] = p_pad; }
+    for (int i = 0; i < 64; i++) { stm_threat[i] = t_pad; nstm_threat[i] = t_pad; }
+
+    int kb_stm = king_bucket(stm, k_stm) * NNUE_PIECE_FEATURES;
+    int kb_nstm = king_bucket(nstm, k_nstm) * NNUE_PIECE_FEATURES;
+    uint64_t occ = tb.by_color[WHITE] | tb.by_color[BLACK];
+    int np = 0;
+    while (occ && np < 32) {
+        Square s = pop_lsb(&occ);
+        Piece p = (Piece)tb.mailbox[s];
+        stm_piece[np] = kb_stm + piece_feature_index(stm, k_stm, p, s);
+        nstm_piece[np] = kb_nstm + piece_feature_index(nstm, k_nstm, p, s);
+        np++;
+    }
+
+    uint32_t recs[NNUE_MAX_TOUCHED * 4];
+    int nrec = collect_all_records(&tb, recs);
+    Orientation o_stm = orientation_of(stm, k_stm);
+    Orientation o_nstm = orientation_of(nstm, k_nstm);
+    int nt_stm = 0, nt_nstm = 0;
+    for (int i = 0; i < nrec; i++) {
+        uint32_t idx_s = record_feature(recs[i], o_stm);
+        if (idx_s < NNUE_THREAT_INPUTS && nt_stm < 64)
+            stm_threat[nt_stm++] = (int32_t)idx_s;
+        uint32_t idx_n = record_feature(recs[i], o_nstm);
+        if (idx_n < NNUE_THREAT_INPUTS && nt_nstm < 64)
+            nstm_threat[nt_nstm++] = (int32_t)idx_n;
+    }
+
+    *out_bkt = output_bucket(&pos);
+    int32_t game_phase = popcount(pos.by_type[KNIGHT] | pos.by_type[BISHOP])
+                       + 2 * popcount(pos.by_type[ROOK])
+                       + 4 * popcount(pos.by_type[QUEEN]);
+    if (game_phase > 24) game_phase = 24;
+    *phase_sc = (float)(52 + game_phase) / 64.0f;
+    return 1;
+}
