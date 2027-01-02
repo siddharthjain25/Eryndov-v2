@@ -22,12 +22,14 @@ int main(int argc, char **argv) {
     tt_resize(32);
     threads_init(1);
 
+    bool eval_loaded = false;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--eval-file") == 0 && i + 1 < argc) {
             if (!nnue_load(argv[++i])) {
                 fprintf(stderr, "Failed to load NNUE file: %s\n", argv[i]);
                 goto cleanup;
             }
+            eval_loaded = true;
         } else if (strcmp(argv[i], "--perft") == 0) {
             perft_run_suite();
             goto cleanup;
@@ -53,6 +55,10 @@ int main(int argc, char **argv) {
             nnue_free();
             return bad ? 1 : 0;
         }
+    }
+
+    if (!eval_loaded) {
+        nnue_load("eryndov.nnue");
     }
 
     uci_loop();
