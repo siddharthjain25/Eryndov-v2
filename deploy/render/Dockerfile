@@ -22,6 +22,10 @@ COPY . /app/eryndov
 ARG NNUE_URL="https://github.com/siddharthjain25/Eryndov-v2/releases/latest/download/eryndov.nnue"
 RUN curl -fL --retry 3 -o /app/eryndov/eryndov.nnue "$NNUE_URL"
 
+# Download local Polyglot opening book (eliminates Lichess opening_explorer 429 rate limits)
+ARG BOOK_URL="https://github.com/michaeldv/donna_opening_books/raw/master/gm2001.bin"
+RUN curl -fL --retry 3 -o /app/eryndov/book.bin "$BOOK_URL"
+
 # Compile Eryndov-v2 UCI engine (matching old Eryndov x64-bmi2: -mavx -mfma -mavx2 -mbmi2)
 WORKDIR /app/eryndov
 RUN make clean && make release PORTABLE=1 AVX2=1 PEXT=1 && chmod +x /app/eryndov/eryndov
