@@ -129,6 +129,76 @@ static bool generate_pawn_endgame_fen(uint64_t *rng, char *buf) {
     return true;
 }
 
+static void generate_chess960_fen(uint64_t *rng, char *buf) {
+    /* Scharnagl 960 back-rank generator (0..959) */
+    int n = (int)(xorshift64(rng) % 960);
+    char rank[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+
+    /* 1. Light-square bishop (files 1, 3, 5, 7) */
+    int b1 = n % 4;
+    n /= 4;
+    rank[b1 * 2 + 1] = 'B';
+
+    /* 2. Dark-square bishop (files 0, 2, 4, 6) */
+    int b2 = n % 4;
+    n /= 4;
+    rank[b2 * 2] = 'B';
+
+    /* 3. Queen on one of the 6 remaining squares */
+    int q = n % 6;
+    n /= 6;
+    for (int i = 0, c = 0; i < 8; i++) {
+        if (!rank[i]) {
+            if (c == q) { rank[i] = 'Q'; break; }
+            c++;
+        }
+    }
+
+    /* 4. Two knights on the 5 remaining squares (10 combinations) */
+    static const int kn_table[10][2] = {
+        {0,1}, {0,2}, {0,3}, {0,4}, {1,2},
+        {1,3}, {1,4}, {2,3}, {2,4}, {3,4}
+    };
+    int k1 = kn_table[n][0], k2 = kn_table[n][1];
+    for (int i = 0, c = 0; i < 8; i++) {
+        if (!rank[i]) {
+            if (c == k1 || c == k2) rank[i] = 'N';
+            c++;
+        }
+    }
+
+    /* 5. Remaining 3 squares: Rook, King, Rook (left to right) */
+    int r_files[2] = {0, 7};
+    int r_idx = 0;
+    for (int i = 0, c = 0; i < 8; i++) {
+        if (!rank[i]) {
+            if (c == 0 || c == 2) {
+                rank[i] = 'R';
+                r_files[r_idx++] = i;
+            } else {
+                rank[i] = 'K';
+            }
+            c++;
+        }
+    }
+
+    char black_rank[9], white_rank[9];
+    for (int i = 0; i < 8; i++) {
+        white_rank[i] = rank[i];
+        black_rank[i] = (char)(rank[i] + ('a' - 'A'));
+    }
+    white_rank[8] = '\0';
+    black_rank[8] = '\0';
+
+    /* Shredder-FEN castling rights: kingside rook file, queenside rook file */
+    char wk = (char)('A' + r_files[1]);
+    char wq = (char)('A' + r_files[0]);
+    char bk = (char)('a' + r_files[1]);
+    char bq = (char)('a' + r_files[0]);
+    sprintf(buf, "%s/pppppppp/8/8/8/8/PPPPPPPP/%s w %c%c%c%c - 0 1",
+            black_rank, white_rank, wk, wq, bk, bq);
+}
+
 static void *datagen_worker_fn(void *arg) {
     DatagenWorker *w = (DatagenWorker *)arg;
     ThreadData *td = calloc(1, sizeof(ThreadData));
@@ -149,8 +219,9 @@ static void *datagen_worker_fn(void *arg) {
         int n_samples = 0;
         bool aborted = false;
 
-        /* 15% of games start from random king-and-pawn endgames for NNUE endgame accuracy */
-        if ((g % 20) < 3) {
+        /* 15% King+Pawn endgames, 35% Chess960 (FRC), 50% Standard Chess */
+        int bucket = g % 20;
+        if (bucket < 3) {
             char kp_fen[128];
             bool ok = false;
             for (int tries = 0; tries < 16; tries++) {
@@ -165,6 +236,19 @@ static void *datagen_worker_fn(void *arg) {
                 }
             }
             if (!ok) continue;
+        } else if (bucket < 10) {
+            char frc_fen[128];
+            generate_chess960_fen(&rng, frc_fen);
+            pos_set_fen(&td->pos, frc_fen, true);
+            /* 4 random opening plies for Chess960 diversity */
+            for (int p = 0; p < 4; p++) {
+                MoveList list;
+                movegen_legal(&td->pos, &list);
+                if (list.count == 0) { aborted = true; break; }
+                Move m = list.moves[xorshift64(&rng) % (uint64_t)list.count];
+                pos_do_move(&td->pos, m);
+            }
+            if (aborted) continue;
         } else {
             pos_set_fen(&td->pos, "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", false);
             /* 6 random opening plies for position diversity */
