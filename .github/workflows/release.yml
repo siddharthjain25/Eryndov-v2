@@ -35,9 +35,9 @@ jobs:
       - name: Cross-compile Windows x64 AVX2+BMI2 & SSE4.1
         run: |
           make clean && make release CC=x86_64-w64-mingw32-gcc LDFLAGS="-static -pthread -lm" PORTABLE=1 AVX2=1 PEXT=1
-          cp eryndov eryndov-win-x64-avx2.exe
+          cp eryndov.exe eryndov-win-x64-avx2.exe
           make clean && make release CC=x86_64-w64-mingw32-gcc LDFLAGS="-static -pthread -lm" PORTABLE=1 SSE4=1
-          cp eryndov eryndov-win-x64-sse41.exe
+          cp eryndov.exe eryndov-win-x64-sse41.exe
       - uses: actions/upload-artifact@v4
         with:
           name: windows-binaries
