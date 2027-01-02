@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Eryndov-v2 — Pure C11 UCI Chess Engine</title>
+  <meta name="description" content="Eryndov-v2 is a from-scratch pure C11 UCI chess engine with dual-perspective NNUE evaluation, staged move generation, and Chess960 support.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="#">
+        <span class="brand-mark" aria-hidden="true">&#9816;</span>
+        <span class="brand-name">Eryndov-v2</span>
+      </a>
+      <nav class="nav">
+        <a href="#specs">Specifications</a>
+        <a href="#nnue">NNUE</a>
+        <a href="#build">Build</a>
+        <a href="https://github.com/siddharthjain25/Eryndov-v2" target="_blank" rel="noopener">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="hero">
+      <div class="hero-copy">
+        <p class="eyebrow">Pure C11 &middot; UCI Protocol &middot; MIT License</p>
+        <h1>A from-scratch chess engine built for clean search and bit-exact NNUE evaluation.</h1>
+        <p class="lead">
+          Eryndov-v2 is written in portable C11 with zero heap allocations in the search hot path,
+          staged move generation, incremental threat-feature NNUE accumulators, and full Chess960 support.
+        </p>
+        <div class="actions">
+          <a class="btn btn-primary" href="https://lichess.org/@/Eryndov" target="_blank" rel="noopener">Challenge on Lichess</a>
+          <a class="btn btn-secondary" href="https://github.com/siddharthjain25/Eryndov-v2" target="_blank" rel="noopener">View Source</a>
+        </div>
+      </div>
+
+      <aside class="status-card" aria-label="Lichess Bot Status">
+        <div class="status-top">
+          <span class="status-label">Lichess Bot</span>
+          <span class="status-pill" id="bot-status">
+            <span class="dot" id="status-dot"></span>
+            <span id="status-text">Checking...</span>
+          </span>
+        </div>
+        <div class="handle-row">
+          <span class="bot-tag">BOT</span>
+          <a class="bot-handle" href="https://lichess.org/@/Eryndov" target="_blank" rel="noopener">Eryndov</a>
+        </div>
+        <dl class="ratings-grid">
+          <div class="rating-cell">
+            <dt>Blitz</dt>
+            <dd id="rating-blitz">&mdash;</dd>
+          </div>
+          <div class="rating-cell">
+            <dt>Rapid</dt>
+            <dd id="rating-rapid">&mdash;</dd>
+          </div>
+          <div class="rating-cell">
+            <dt>Classical</dt>
+            <dd id="rating-classical">&mdash;</dd>
+          </div>
+          <div class="rating-cell">
+            <dt>Games</dt>
+            <dd id="games-count">&mdash;</dd>
+          </div>
+        </dl>
+        <p class="status-note">Accepts rated &amp; casual challenges in Standard and Chess960.</p>
+      </aside>
+    </section>
+
+    <section id="specs" class="section">
+      <div class="section-head">
+        <h2>Engine Specifications</h2>
+        <p>Core search, evaluation, and systems architecture.</p>
+      </div>
+      <div class="spec-grid">
+        <article class="spec-item">
+          <h3>Board &amp; Move Generation</h3>
+          <ul>
+            <li>Magic bitboards with optional hardware <code>PEXT</code> (BMI2).</li>
+            <li>Staged lazy <code>MovePicker</code>: TT move, SEE-winning captures, killers, countermove, quiets, losing captures.</li>
+            <li>O(1) <code>movegen_is_legal()</code>, dedicated capture &amp; quiet-check generators.</li>
+            <li>Full Chess960 (FRC/DFRC) and Cuckoo hashing repetition detection.</li>
+          </ul>
+        </article>
+
+        <article class="spec-item">
+          <h3>Search &amp; Pruning</h3>
+          <ul>
+            <li>Iterative deepening, aspiration windows, PVS, and ply-0 quiet checks in <code>qsearch</code>.</li>
+            <li>RFP (<code>tt_pv</code>-aware), NMP with depth &ge; 12 verification, ProbCut, Razoring, LMP, Futility, and quiet + capture SEE pruning.</li>
+            <li>Fixed-point LMR with deeper/shallower re-search, Check &amp; Singular extensions with multi-cut.</li>
+            <li>1/2/4/6-ply continuation history, capture-history malus, and Pawn/Non-Pawn/Material/Continuation correction history.</li>
+          </ul>
+        </article>
+
+        <article class="spec-item">
+          <h3>Time Management &amp; Memory</h3>
+          <ul>
+            <li>Game-ply scaled moves-to-go, node-based TM (root node fraction), best-move stability, and score-drop scaling.</li>
+            <li>Shared transposition table with <code>tt_pv</code> tracking, <code>__builtin_prefetch</code>, and Transparent Huge Pages.</li>
+            <li>Lazy SMP multi-threading with optional <code>libnuma</code> pinning.</li>
+            <li>Syzygy tablebase probing via Fathom and local Polyglot opening book support.</li>
+          </ul>
+        </article>
+
+        <article class="spec-item">
+          <h3>Portability &amp; SIMD</h3>
+          <ul>
+            <li>Zero external runtime dependencies beyond libc, pthreads, and libm.</li>
+            <li>Vectorized NNUE kernels for AVX-512, AVX2, SSE4.1, and ARMv8 NEON (dotprod &amp; non-dotprod).</li>
+            <li>Bit-exact scalar fallback (<code>make scalar</code>) verified against SIMD outputs.</li>
+            <li>Built-in <code>--perft</code>, <code>--bench</code>, <code>--nnue-selftest</code>, and multi-threaded <code>--datagen</code>.</li>
+          </ul>
+        </article>
+      </div>
+    </section>
+
+    <section id="nnue" class="section">
+      <div class="section-head">
+        <h2>NNUE Architecture</h2>
+        <p>Dual-perspective v19 network with incremental piece and threat accumulators.</p>
+      </div>
+      <div class="diagram-box">
+<pre><code>Inputs (STM &amp; NSTM perspectives)
+  ├── Piece features:     32 king buckets × 768 (horizontal symmetry)  → int16[768]
+  ├── Threat features:    59,808 non-king piece-attacks-piece          → int16[768]
+  └── Pawn-pair features: 4,560 same/adjacent-file pairs               → int16[768]
+
+Activation
+  └── clamp(piece_acc + threat_acc, 0, 255) → pairwise mul [0..383]×[384..767] &gt;&gt; 9 → uint8[768]
+
+Output Head (16 buckets: 8 piece-count × queen presence)
+  └── L1 (768 → 16, CReLU) → L2 (16 → 32, CReLU) → L3 (32 → 1) → phase scaling</code></pre>
+      </div>
+    </section>
+
+    <section id="build" class="section">
+      <div class="section-head">
+        <h2>Build &amp; Run</h2>
+        <p>Compiles cleanly with GCC or Clang under <code>-std=c11 -Wall -Wextra -Werror</code>.</p>
+      </div>
+      <div class="code-box">
+<pre><code>git clone https://github.com/siddharthjain25/Eryndov-v2.git
+cd Eryndov-v2
+make release
+./eryndov --eval-file eryndov.nnue --bench 8</code></pre>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span>Eryndov-v2 &middot; MIT License</span>
+      <div class="footer-links">
+        <a href="https://github.com/siddharthjain25/Eryndov-v2" target="_blank" rel="noopener">Repository</a>
+        <a href="https://lichess.org/@/Eryndov" target="_blank" rel="noopener">Lichess Profile</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>
