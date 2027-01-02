@@ -233,8 +233,8 @@ static int32_t mvv_lva_score(const Position *pos, Move m) {
 
 static int32_t get_cont_hist(const ThreadData *td, int ply, Piece pc, Square to) {
     int32_t sum = 0;
-    static const int offsets[3] = {1, 2, 4};
-    for (int k = 0; k < 3; k++) {
+    static const int offsets[4] = {1, 2, 4, 6};
+    for (int k = 0; k < 4; k++) {
         int p = ply - offsets[k];
         if (p >= 0 && td->ss[p].moved_piece < 12) {
             sum += td->cont_hist[td->ss[p].moved_piece][td->ss[p].moved_to][pc][to];
@@ -244,9 +244,9 @@ static int32_t get_cont_hist(const ThreadData *td, int ply, Piece pc, Square to)
 }
 
 static void update_cont_hist(ThreadData *td, int ply, Piece pc, Square to, int32_t bonus) {
-    static const int offsets[3] = {1, 2, 4};
+    static const int offsets[4] = {1, 2, 4, 6};
     int32_t ab = bonus < 0 ? -bonus : bonus;
-    for (int k = 0; k < 3; k++) {
+    for (int k = 0; k < 4; k++) {
         int p = ply - offsets[k];
         if (p >= 0 && td->ss[p].moved_piece < 12) {
             int16_t *h = &td->cont_hist[td->ss[p].moved_piece][td->ss[p].moved_to][pc][to];
@@ -475,6 +475,8 @@ static Move mp_next(MovePicker *mp, const ThreadData *td, int32_t *out_score) {
                     ? td->cont_hist[td->ss[ply - 2].moved_piece][td->ss[ply - 2].moved_to] : NULL;
                 const int16_t (*ch4)[64] = (ply >= 4 && td->ss[ply - 4].moved_piece < 12)
                     ? td->cont_hist[td->ss[ply - 4].moved_piece][td->ss[ply - 4].moved_to] : NULL;
+                const int16_t (*ch6)[64] = (ply >= 6 && td->ss[ply - 6].moved_piece < 12)
+                    ? td->cont_hist[td->ss[ply - 6].moved_piece][td->ss[ply - 6].moved_to] : NULL;
 
                 mp->quiets.count = 0;
                 for (int i = 0; i < raw.count; i++) {
@@ -488,6 +490,7 @@ static Move mp_next(MovePicker *mp, const ThreadData *td, int32_t *out_score) {
                     if (ch1) s += ch1[pc][to];
                     if (ch2) s += ch2[pc][to];
                     if (ch4) s += ch4[pc][to];
+                    if (ch6) s += ch6[pc][to];
                     mp->quiet_scores[mp->quiets.count] = s;
                     mp->quiets.moves[mp->quiets.count++] = m;
                 }
@@ -557,7 +560,10 @@ static int32_t qsearch(ThreadData *td, const SearchLimits *limits,
     }
 
     bool in_check = (pos->st->checkers != 0);
-    int32_t stand_pat = in_check ? -SCORE_INFINITE : evaluate(td, ply);
+    int32_t stand_pat = -SCORE_INFINITE;
+    if (!in_check) {
+        stand_pat = (tt_hit && tte.eval != 0) ? (int32_t)tte.eval : evaluate(td, ply);
+    }
 
     if (!in_check) {
         if (stand_pat >= beta) return beta;
@@ -740,7 +746,22 @@ static int32_t negamax(ThreadData *td, const SearchLimits *limits,
             int32_t null_score = -negamax(td, limits, -beta, -beta + 1, depth - R, ply + 1, !cutnode);
             pos_undo_null_move(pos);
             if (search_is_stopped()) return 0;
-            if (null_score >= beta) { STAT_INC(nmp_cut); return beta; }
+            if (null_score >= beta) {
+                if (depth < 12) {
+                    STAT_INC(nmp_cut);
+                    return beta;
+                }
+                /* Null-move verification search at high depths to avoid zugzwang */
+                uint8_t saved_pfn = pos->st->plies_from_null;
+                pos->st->plies_from_null = 0;
+                int32_t v = negamax(td, limits, beta - 1, beta, depth - R, ply, false);
+                pos->st->plies_from_null = saved_pfn;
+                if (search_is_stopped()) return 0;
+                if (v >= beta) {
+                    STAT_INC(nmp_cut);
+                    return beta;
+                }
+            }
         }
     }
 
@@ -890,7 +911,12 @@ static int32_t negamax(ThreadData *td, const SearchLimits *limits,
             score = -negamax(td, limits, -alpha - 1, -alpha, depth - 1 - R + ext, ply + 1, true);
             if (score > alpha && R > 0) {
                 STAT_INC(lmr_re);
-                score = -negamax(td, limits, -alpha - 1, -alpha, depth - 1 + ext, ply + 1, !cutnode);
+                bool do_deeper = score > best_score + 50 + 2 * (depth - 1);
+                bool do_shallower = score < best_score + depth;
+                int new_depth = depth - 1 + ext + (do_deeper ? 1 : 0) - (do_shallower ? 1 : 0);
+                if (new_depth > depth - 1 - R + ext) {
+                    score = -negamax(td, limits, -alpha - 1, -alpha, new_depth, ply + 1, !cutnode);
+                }
             }
             if (score > alpha && score < beta) {
                 score = -negamax(td, limits, -beta, -alpha, depth - 1 + ext, ply + 1, false);
