@@ -42,8 +42,12 @@ typedef struct ThreadData {
     Move     countermove[12][64];
     int16_t  pawn_corr[COLOR_NB][CORR_HIST_SIZE];
     int16_t  non_pawn_corr[COLOR_NB][COLOR_NB][CORR_HIST_SIZE];
+    int16_t  mat_corr[COLOR_NB][CORR_HIST_SIZE];
+    int16_t  cont_corr[COLOR_NB][12][64];
+    int16_t  cont_corr2[COLOR_NB][12][64];
 
     uint64_t nodes;
+    uint64_t root_nodes[64][64];
     int      seldepth;
     int      thread_id;
     Move     best_move;

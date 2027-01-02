@@ -83,6 +83,29 @@ static bool check_time(ThreadData *td, const SearchLimits *limits) {
     return search_is_stopped();
 }
 
+static inline uint32_t material_corr_index(const Position *pos) {
+    uint64_t h = 0;
+    for (int c = 0; c < 2; c++) {
+        uint64_t cb = pos->by_color[c];
+        h = h * 31 + (uint64_t)popcount(pos->by_type[PAWN]   & cb);
+        h = h * 31 + (uint64_t)popcount(pos->by_type[KNIGHT] & cb);
+        h = h * 31 + (uint64_t)popcount(pos->by_type[BISHOP] & cb);
+        h = h * 31 + (uint64_t)popcount(pos->by_type[ROOK]   & cb);
+        h = h * 31 + (uint64_t)popcount(pos->by_type[QUEEN]  & cb);
+    }
+    h ^= h >> 33;
+    h *= 0xff51afd7ed558ccdULL;
+    h ^= h >> 33;
+    return (uint32_t)(h & (CORR_HIST_SIZE - 1));
+}
+
+static inline void update_corr_entry(int16_t *entry, int32_t d, int32_t weight) {
+    int32_t val = (int32_t)(*entry) + d - (int32_t)(*entry) * weight / 1024;
+    if (val > 16384) val = 16384;
+    else if (val < -16384) val = -16384;
+    *entry = (int16_t)val;
+}
+
 static int32_t evaluate(ThreadData *td, int ply) {
     Position *pos = &td->pos;
     int32_t eg_score = 0;
@@ -90,11 +113,18 @@ static int32_t evaluate(ThreadData *td, int ply) {
 
     int32_t raw = nnue_evaluate_incremental(pos, td->acc_stack, ply, &td->acc_cache);
 
-    /* Apply Pawn & Non-Pawn Correction History */
+    /* Apply Pawn, Non-Pawn, Material & Continuation Correction History */
     Color us = pos->side_to_move;
     int32_t corr = td->pawn_corr[us][pos->st->pawn_key & (CORR_HIST_SIZE - 1)]
                  + td->non_pawn_corr[us][WHITE][pos->st->non_pawn_key[WHITE] & (CORR_HIST_SIZE - 1)]
-                 + td->non_pawn_corr[us][BLACK][pos->st->non_pawn_key[BLACK] & (CORR_HIST_SIZE - 1)];
+                 + td->non_pawn_corr[us][BLACK][pos->st->non_pawn_key[BLACK] & (CORR_HIST_SIZE - 1)]
+                 + td->mat_corr[us][material_corr_index(pos)];
+    if (ply >= 1 && td->ss[ply - 1].moved_piece < 12) {
+        corr += td->cont_corr[us][td->ss[ply - 1].moved_piece][td->ss[ply - 1].moved_to];
+    }
+    if (ply >= 2 && td->ss[ply - 2].moved_piece < 12) {
+        corr += td->cont_corr2[us][td->ss[ply - 2].moved_piece][td->ss[ply - 2].moved_to] / 2;
+    }
     int32_t score = raw + corr / 256;
     int sf = endgame_scale_factor(pos, score);
     if (sf != 64) score = score * sf / 64;
@@ -105,20 +135,31 @@ static int32_t evaluate(ThreadData *td, int ply) {
     return score;
 }
 
-static void update_corr_hist(ThreadData *td, int depth, int32_t diff) {
+static void update_corr_hist(ThreadData *td, int ply, int depth, int32_t diff) {
     const Position *pos = &td->pos;
     Color us = pos->side_to_move;
+    if (diff > 512) diff = 512;
+    else if (diff < -512) diff = -512;
+
     int32_t weight = depth * depth;
     if (weight > 128) weight = 128;
 
-    uint32_t pi = (uint32_t)(pos->st->pawn_key & (CORR_HIST_SIZE - 1));
+    uint32_t pi  = (uint32_t)(pos->st->pawn_key & (CORR_HIST_SIZE - 1));
     uint32_t wni = (uint32_t)(pos->st->non_pawn_key[WHITE] & (CORR_HIST_SIZE - 1));
     uint32_t bni = (uint32_t)(pos->st->non_pawn_key[BLACK] & (CORR_HIST_SIZE - 1));
+    uint32_t mi  = material_corr_index(pos);
 
     int32_t d = diff * weight / 64;
-    td->pawn_corr[us][pi] = (int16_t)(td->pawn_corr[us][pi] + d - td->pawn_corr[us][pi] * weight / 1024);
-    td->non_pawn_corr[us][WHITE][wni] = (int16_t)(td->non_pawn_corr[us][WHITE][wni] + d - td->non_pawn_corr[us][WHITE][wni] * weight / 1024);
-    td->non_pawn_corr[us][BLACK][bni] = (int16_t)(td->non_pawn_corr[us][BLACK][bni] + d - td->non_pawn_corr[us][BLACK][bni] * weight / 1024);
+    update_corr_entry(&td->pawn_corr[us][pi], d, weight);
+    update_corr_entry(&td->non_pawn_corr[us][WHITE][wni], d, weight);
+    update_corr_entry(&td->non_pawn_corr[us][BLACK][bni], d, weight);
+    update_corr_entry(&td->mat_corr[us][mi], d, weight);
+    if (ply >= 1 && td->ss[ply - 1].moved_piece < 12) {
+        update_corr_entry(&td->cont_corr[us][td->ss[ply - 1].moved_piece][td->ss[ply - 1].moved_to], d, weight);
+    }
+    if (ply >= 2 && td->ss[ply - 2].moved_piece < 12) {
+        update_corr_entry(&td->cont_corr2[us][td->ss[ply - 2].moved_piece][td->ss[ply - 2].moved_to], d, weight);
+    }
 }
 
 static uint64_t see_attackers(const Position *pos, Square s, uint64_t occ) {
@@ -272,6 +313,213 @@ static Move pick_next_move(MoveList *list, int32_t *scores, int idx) {
     return list->moves[idx];
 }
 
+typedef enum {
+    MP_TT = 0,
+    MP_GEN_CAPS,
+    MP_GOOD_CAPS,
+    MP_KILLER1,
+    MP_KILLER2,
+    MP_COUNTER,
+    MP_GEN_QUIETS,
+    MP_QUIETS,
+    MP_BAD_CAPS,
+    MP_DONE
+} MPStage;
+
+typedef struct MovePicker {
+    MPStage stage;
+    int     ply;
+    Move    tt_move;
+    Move    excluded;
+    Move    killer1;
+    Move    killer2;
+    Move    counter;
+    bool    skip_quiets;
+
+    MoveList caps;
+    int32_t  cap_scores[MAX_MOVES];
+    int      cap_idx;
+
+    MoveList bad_caps;
+    int32_t  bad_cap_scores[MAX_MOVES];
+    int      bad_cap_idx;
+
+    MoveList quiets;
+    int32_t  quiet_scores[MAX_MOVES];
+    int      quiet_idx;
+} MovePicker;
+
+static void mp_init(MovePicker *mp, const ThreadData *td, Move tt_move, Move excluded, int ply) {
+    const Position *pos = &td->pos;
+    mp->stage = MP_TT;
+    mp->ply = ply;
+    mp->tt_move = tt_move;
+    mp->excluded = excluded;
+    mp->killer1 = td->killers[ply][0];
+    mp->killer2 = td->killers[ply][1];
+    Move prev = pos->st->last_move;
+    mp->counter = (prev != MOVE_NONE)
+                ? td->countermove[pos->mailbox[move_to(prev)]][move_to(prev)]
+                : MOVE_NONE;
+    mp->skip_quiets = false;
+    mp->caps.count = 0;
+    mp->cap_idx = 0;
+    mp->bad_caps.count = 0;
+    mp->bad_cap_idx = 0;
+    mp->quiets.count = 0;
+    mp->quiet_idx = 0;
+}
+
+static inline bool is_quiet_candidate(const Position *pos, Move m) {
+    return pos->mailbox[move_to(m)] == NO_PIECE &&
+           move_type(m) != MOVE_EP &&
+           move_type(m) != MOVE_PROMO;
+}
+
+static Move mp_next(MovePicker *mp, const ThreadData *td, int32_t *out_score) {
+    const Position *pos = &td->pos;
+    for (;;) {
+        switch (mp->stage) {
+        case MP_TT:
+            mp->stage = MP_GEN_CAPS;
+            if (mp->tt_move != MOVE_NONE && mp->tt_move != mp->excluded &&
+                movegen_is_legal(pos, mp->tt_move)) {
+                *out_score = 10000000;
+                return mp->tt_move;
+            }
+            break;
+
+        case MP_GEN_CAPS: {
+            MoveList raw;
+            movegen_captures(pos, &raw);
+            mp->caps.count = 0;
+            mp->bad_caps.count = 0;
+            for (int i = 0; i < raw.count; i++) {
+                Move m = raw.moves[i];
+                if (m == mp->tt_move || m == mp->excluded) continue;
+                Piece att = (Piece)pos->mailbox[move_from(m)];
+                Piece vic = (move_type(m) == MOVE_EP) ? W_PAWN : (Piece)pos->mailbox[move_to(m)];
+                int32_t ch = (vic != NO_PIECE) ? td->cap_hist[att][move_to(m)][piece_type(vic)] : 0;
+                int32_t s = mvv_lva_score(pos, m) + ch;
+                if (see_ge(pos, m, 0)) {
+                    mp->cap_scores[mp->caps.count] = 1000000 + s;
+                    mp->caps.moves[mp->caps.count++] = m;
+                } else {
+                    mp->bad_cap_scores[mp->bad_caps.count] = -500000 + s;
+                    mp->bad_caps.moves[mp->bad_caps.count++] = m;
+                }
+            }
+            mp->cap_idx = 0;
+            mp->bad_cap_idx = 0;
+            mp->stage = MP_GOOD_CAPS;
+            break;
+        }
+
+        case MP_GOOD_CAPS:
+            if (mp->cap_idx < mp->caps.count) {
+                Move m = pick_next_move(&mp->caps, mp->cap_scores, mp->cap_idx);
+                *out_score = mp->cap_scores[mp->cap_idx++];
+                return m;
+            }
+            mp->stage = MP_KILLER1;
+            break;
+
+        case MP_KILLER1:
+            mp->stage = MP_KILLER2;
+            if (!mp->skip_quiets && mp->killer1 != MOVE_NONE &&
+                mp->killer1 != mp->tt_move && mp->killer1 != mp->excluded &&
+                is_quiet_candidate(pos, mp->killer1) &&
+                movegen_is_legal(pos, mp->killer1)) {
+                *out_score = 900000;
+                return mp->killer1;
+            }
+            break;
+
+        case MP_KILLER2:
+            mp->stage = MP_COUNTER;
+            if (!mp->skip_quiets && mp->killer2 != MOVE_NONE &&
+                mp->killer2 != mp->tt_move && mp->killer2 != mp->killer1 &&
+                mp->killer2 != mp->excluded &&
+                is_quiet_candidate(pos, mp->killer2) &&
+                movegen_is_legal(pos, mp->killer2)) {
+                *out_score = 800000;
+                return mp->killer2;
+            }
+            break;
+
+        case MP_COUNTER:
+            mp->stage = MP_GEN_QUIETS;
+            if (!mp->skip_quiets && mp->counter != MOVE_NONE &&
+                mp->counter != mp->tt_move && mp->counter != mp->killer1 &&
+                mp->counter != mp->killer2 && mp->counter != mp->excluded &&
+                is_quiet_candidate(pos, mp->counter) &&
+                movegen_is_legal(pos, mp->counter)) {
+                *out_score = 700000;
+                return mp->counter;
+            }
+            break;
+
+        case MP_GEN_QUIETS:
+            if (mp->skip_quiets) {
+                mp->stage = MP_BAD_CAPS;
+                break;
+            }
+            {
+                MoveList raw;
+                movegen_quiets(pos, &raw);
+                Color us = pos->side_to_move;
+                int ply = mp->ply;
+                const int16_t (*ch1)[64] = (ply >= 1 && td->ss[ply - 1].moved_piece < 12)
+                    ? td->cont_hist[td->ss[ply - 1].moved_piece][td->ss[ply - 1].moved_to] : NULL;
+                const int16_t (*ch2)[64] = (ply >= 2 && td->ss[ply - 2].moved_piece < 12)
+                    ? td->cont_hist[td->ss[ply - 2].moved_piece][td->ss[ply - 2].moved_to] : NULL;
+                const int16_t (*ch4)[64] = (ply >= 4 && td->ss[ply - 4].moved_piece < 12)
+                    ? td->cont_hist[td->ss[ply - 4].moved_piece][td->ss[ply - 4].moved_to] : NULL;
+
+                mp->quiets.count = 0;
+                for (int i = 0; i < raw.count; i++) {
+                    Move m = raw.moves[i];
+                    if (m == mp->tt_move || m == mp->killer1 || m == mp->killer2 ||
+                        m == mp->counter || m == mp->excluded) continue;
+                    Square from = move_from(m);
+                    Square to = move_to(m);
+                    Piece pc = (Piece)pos->mailbox[from];
+                    int32_t s = td->history[us][from][to];
+                    if (ch1) s += ch1[pc][to];
+                    if (ch2) s += ch2[pc][to];
+                    if (ch4) s += ch4[pc][to];
+                    mp->quiet_scores[mp->quiets.count] = s;
+                    mp->quiets.moves[mp->quiets.count++] = m;
+                }
+                mp->quiet_idx = 0;
+                mp->stage = MP_QUIETS;
+            }
+            break;
+
+        case MP_QUIETS:
+            if (!mp->skip_quiets && mp->quiet_idx < mp->quiets.count) {
+                Move m = pick_next_move(&mp->quiets, mp->quiet_scores, mp->quiet_idx);
+                *out_score = mp->quiet_scores[mp->quiet_idx++];
+                return m;
+            }
+            mp->stage = MP_BAD_CAPS;
+            break;
+
+        case MP_BAD_CAPS:
+            if (mp->bad_cap_idx < mp->bad_caps.count) {
+                Move m = pick_next_move(&mp->bad_caps, mp->bad_cap_scores, mp->bad_cap_idx);
+                *out_score = mp->bad_cap_scores[mp->bad_cap_idx++];
+                return m;
+            }
+            mp->stage = MP_DONE;
+            break;
+
+        case MP_DONE:
+            return MOVE_NONE;
+        }
+    }
+}
+
 static inline int16_t score_to_tt(int32_t score, int ply) {
     if (score >= SCORE_MATE_MAX)  return (int16_t)(score + ply);
     if (score <= -SCORE_MATE_MAX) return (int16_t)(score - ply);
@@ -285,7 +533,7 @@ static inline int32_t score_from_tt(int16_t score, int ply) {
 }
 
 static int32_t qsearch(ThreadData *td, const SearchLimits *limits,
-                       int32_t alpha, int32_t beta, int ply) {
+                       int32_t alpha, int32_t beta, int ply, int qply) {
     if (check_time(td, limits)) return 0;
     Position *pos = &td->pos;
     td->nodes++;
@@ -317,8 +565,14 @@ static int32_t qsearch(ThreadData *td, const SearchLimits *limits,
     }
 
     MoveList list;
-    if (in_check) movegen_legal(pos, &list);
-    else movegen_captures(pos, &list);
+    if (in_check) {
+        movegen_legal(pos, &list);
+    } else {
+        movegen_captures(pos, &list);
+        if (qply == 0) {
+            movegen_quiet_checks(pos, &list);
+        }
+    }
 
     if (list.count == 0) {
         return in_check ? (-SCORE_MATE + ply) : alpha;
@@ -336,18 +590,23 @@ static int32_t qsearch(ThreadData *td, const SearchLimits *limits,
     for (int i = 0; i < list.count; i++) {
         Move m = pick_next_move(&list, scores, i);
         if (!in_check) {
-            if (scores[i] < 0) continue;
-            if (move_type(m) != MOVE_PROMO) {
-                Piece victim = (move_type(m) == MOVE_EP) ? W_PAWN : (Piece)pos->mailbox[move_to(m)];
-                if (stand_pat + delta_val[victim != NO_PIECE ? piece_type(victim) : 6] + 200 < alpha) {
-                    continue;
+            bool is_cap = (pos->mailbox[move_to(m)] != NO_PIECE || move_type(m) == MOVE_EP);
+            if (!is_cap && move_type(m) != MOVE_PROMO) {
+                if (!see_ge(pos, m, 0)) continue;
+            } else {
+                if (scores[i] < 0) continue;
+                if (move_type(m) != MOVE_PROMO) {
+                    Piece victim = (move_type(m) == MOVE_EP) ? W_PAWN : (Piece)pos->mailbox[move_to(m)];
+                    if (stand_pat + delta_val[victim != NO_PIECE ? piece_type(victim) : 6] + 200 < alpha) {
+                        continue;
+                    }
                 }
             }
         }
         pos_do_move(pos, m);
         td->acc_stack[ply + 1].computed[WHITE] = false;
         td->acc_stack[ply + 1].computed[BLACK] = false;
-        int32_t score = -qsearch(td, limits, -beta, -alpha, ply + 1);
+        int32_t score = -qsearch(td, limits, -beta, -alpha, ply + 1, qply + 1);
         pos_undo_move(pos, m);
 
         if (search_is_stopped()) return 0;
@@ -370,7 +629,7 @@ static int32_t qsearch(ThreadData *td, const SearchLimits *limits,
 static int32_t negamax(ThreadData *td, const SearchLimits *limits,
                        int32_t alpha, int32_t beta, int depth, int ply, bool cutnode) {
     if (check_time(td, limits)) return 0;
-    if (depth <= 0) return qsearch(td, limits, alpha, beta, ply);
+    if (depth <= 0) return qsearch(td, limits, alpha, beta, ply, 0);
 
     Position *pos = &td->pos;
     td->nodes++;
@@ -450,7 +709,7 @@ static int32_t negamax(ThreadData *td, const SearchLimits *limits,
 
     /* Razoring */
     if (!pv_node && !in_check && !excluded && depth <= 3 && eval + 200 * depth < alpha) {
-        int32_t q = qsearch(td, limits, alpha, beta, ply);
+        int32_t q = qsearch(td, limits, alpha, beta, ply, 0);
         if (q <= alpha) return q;
     }
 
@@ -499,7 +758,7 @@ static int32_t negamax(ThreadData *td, const SearchLimits *limits,
                 pos_do_move(pos, m);
                 td->acc_stack[ply + 1].computed[WHITE] = false;
                 td->acc_stack[ply + 1].computed[BLACK] = false;
-                int32_t pc_score = -qsearch(td, limits, -pc_beta, -pc_beta + 1, ply + 1);
+                int32_t pc_score = -qsearch(td, limits, -pc_beta, -pc_beta + 1, ply + 1, 0);
                 if (pc_score >= pc_beta) {
                     pc_score = -negamax(td, limits, -pc_beta, -pc_beta + 1, depth - 4, ply + 1, !cutnode);
                 }
@@ -510,19 +769,14 @@ static int32_t negamax(ThreadData *td, const SearchLimits *limits,
         }
     }
 
-    MoveList list;
-    movegen_legal(pos, &list);
-    if (list.count == 0) {
-        return in_check ? (-SCORE_MATE + ply) : 0;
-    }
-
-    int32_t scores[MAX_MOVES];
-    score_moves(td, &list, scores, tt_move, ply);
+    MovePicker mp;
+    mp_init(&mp, td, tt_move, excluded, ply);
 
     Move best_move = MOVE_NONE;
     int32_t best_score = -SCORE_INFINITE;
     Bound bound = BOUND_UPPER;
     int moves_searched = 0;
+    int legal_moves = 0;
     Move quiets_tried[MAX_MOVES];
     int quiets_count = 0;
     bool tt_capture = (tt_move != MOVE_NONE) &&
@@ -530,17 +784,22 @@ static int32_t negamax(ThreadData *td, const SearchLimits *limits,
     bool pawn_endgame = (((pos->by_color[WHITE] | pos->by_color[BLACK]) &
                           ~(pos->by_type[PAWN] | pos->by_type[KING])) == 0);
 
-    for (int i = 0; i < list.count; i++) {
-        Move m = pick_next_move(&list, scores, i);
-        if (m == excluded) continue;
+    Move m;
+    int32_t move_score = 0;
+    while ((m = mp_next(&mp, td, &move_score)) != MOVE_NONE) {
+        legal_moves++;
         bool is_capture = (pos->mailbox[move_to(m)] != NO_PIECE || move_type(m) == MOVE_EP);
 
         /* Late Move Pruning (LMP), Futility Pruning, History Pruning & SEE Pruning */
         if (!pv_node && !in_check && moves_searched > 0) {
             if (!is_capture) {
                 int lmp_limit = (3 + depth * depth) / (improving ? 1 : 2);
-                if (!pawn_endgame && depth <= 5 && moves_searched >= lmp_limit) { STAT_INC(lmp_prunes); break; }
-                if (!pawn_endgame && depth <= 4 && scores[i] < -2000 * depth) continue;
+                if (!pawn_endgame && depth <= 5 && moves_searched >= lmp_limit) {
+                    STAT_INC(lmp_prunes);
+                    mp.skip_quiets = true;
+                    continue;
+                }
+                if (!pawn_endgame && depth <= 4 && move_score < -2000 * depth) continue;
                 if (!pawn_endgame && depth <= 4 && static_eval + 100 * depth <= alpha) continue;
             } else if (depth <= 6 && !see_ge(pos, m, -90 * depth)) {
                 continue;
@@ -582,6 +841,7 @@ static int32_t negamax(ThreadData *td, const SearchLimits *limits,
         }
         td->ss[ply].moved_piece = (uint8_t)moved_pc;
         td->ss[ply].moved_to = (uint8_t)move_to(m);
+        uint64_t nodes_before = td->nodes;
         pos_do_move(pos, m);
         td->acc_stack[ply + 1].computed[WHITE] = false;
         td->acc_stack[ply + 1].computed[BLACK] = false;
@@ -599,7 +859,7 @@ static int32_t negamax(ThreadData *td, const SearchLimits *limits,
                     r = LMRQuietTable[d_idx][m_idx];
                     if (!pv_node) r += 240;
                     if (tt_capture) r += 1168;
-                    if (scores[i] >= 700000) r -= 2688;
+                    if (move_score >= 700000) r -= 2688;
                     if (cutnode) r += 2928;
                     if (!improving) r += 608;
                     if (gives_check) r -= 1136;
@@ -609,7 +869,7 @@ static int32_t negamax(ThreadData *td, const SearchLimits *limits,
                     r -= hist / 8;
                 } else {
                     r = LMRCapTable[d_idx][m_idx];
-                    if (scores[i] >= 1000000) r -= 1008;
+                    if (move_score >= 1000000) r -= 1008;
                     if (cutnode) r += 1296;
                     if (!improving) r -= 288;
                 }
@@ -629,6 +889,9 @@ static int32_t negamax(ThreadData *td, const SearchLimits *limits,
             }
         }
         pos_undo_move(pos, m);
+        if (ply == 0) {
+            td->root_nodes[move_from(m)][move_to(m)] += td->nodes - nodes_before;
+        }
 
         if (search_is_stopped()) return 0;
         moves_searched++;
@@ -680,6 +943,10 @@ static int32_t negamax(ThreadData *td, const SearchLimits *limits,
         }
     }
 
+    if (legal_moves == 0) {
+        return excluded ? alpha : (in_check ? (-SCORE_MATE + ply) : 0);
+    }
+
     if (!excluded) {
         tt_store(pos->st->zobrist_key, best_move, score_to_tt(best_score, ply),
                  (int16_t)(static_eval == SCORE_NONE ? 0 : static_eval),
@@ -690,7 +957,7 @@ static int32_t negamax(ThreadData *td, const SearchLimits *limits,
         if ((bound == BOUND_EXACT) ||
             (bound == BOUND_LOWER && best_score > static_eval) ||
             (bound == BOUND_UPPER && best_score < static_eval)) {
-            update_corr_hist(td, depth, best_score - static_eval);
+            update_corr_hist(td, ply, depth, best_score - static_eval);
         }
     }
 
@@ -698,6 +965,7 @@ static int32_t negamax(ThreadData *td, const SearchLimits *limits,
 }
 
 void search_worker(ThreadData *td, const SearchLimits *limits) {
+    memset(td->root_nodes, 0, sizeof(td->root_nodes));
     if (td->thread_id == 0) {
         g_start_time_ms = now_ms();
         if (limits->movetime > 0) {
@@ -709,7 +977,9 @@ void search_worker(ThreadData *td, const SearchLimits *limits) {
             int64_t overhead = g_move_overhead_ms;
             int64_t avail = (t > overhead) ? (t - overhead) : (t / 4);
             if (avail < 10) avail = 10;
-            int mtg = limits->movestogo > 0 ? limits->movestogo : 35;
+            int ply_clamp = td->pos.game_ply < 100 ? td->pos.game_ply : 100;
+            int mtg = limits->movestogo > 0 ? limits->movestogo : (40 - ply_clamp / 10);
+            if (mtg < 30) mtg = 30;
             g_soft_limit_ms = (avail / mtg) * 4 / 5 + inc * 3 / 4;
             if (t < 10000) {
                 g_soft_limit_ms = g_soft_limit_ms * 2 / 3;
@@ -717,7 +987,7 @@ void search_worker(ThreadData *td, const SearchLimits *limits) {
             g_hard_limit_ms = g_soft_limit_ms * 5 / 2;
             int64_t max_frac = (t < 10000) ? (avail / 5) : (avail / 4);
             if (g_hard_limit_ms > max_frac) g_hard_limit_ms = max_frac;
-            if (g_hard_limit_ms < 15) g_hard_limit_ms = 15;
+            if (g_hard_limit_ms < 10) g_hard_limit_ms = 10;
             if (g_soft_limit_ms > g_hard_limit_ms) g_soft_limit_ms = g_hard_limit_ms;
         } else {
             g_hard_limit_ms = 0;
@@ -728,7 +998,9 @@ void search_worker(ThreadData *td, const SearchLimits *limits) {
 
     int max_depth = limits->depth > 0 ? limits->depth : MAX_PLY - 1;
     int32_t score = 0;
+    int32_t prev_score = 0;
     Move prev_best = MOVE_NONE;
+    int bm_stability = 0;
 
     for (int depth = 1; depth <= max_depth; depth++) {
         int32_t delta = 25;
@@ -766,14 +1038,45 @@ void search_worker(ThreadData *td, const SearchLimits *limits) {
                    (long long)elapsed, tt_hashfull(), best_buf);
             fflush(stdout);
 
-            int64_t stop_limit = (td->best_move != prev_best && depth >= 5)
-                               ? g_soft_limit_ms
-                               : (g_soft_limit_ms * 75 / 100);
-            prev_best = td->best_move;
-            if (g_soft_limit_ms > 0 && elapsed >= stop_limit) {
-                search_stop();
-                break;
+            if (td->best_move == prev_best) {
+                bm_stability++;
+            } else {
+                bm_stability = 0;
             }
+            prev_best = td->best_move;
+
+            if (g_soft_limit_ms > 0) {
+                int64_t stop_limit = g_soft_limit_ms;
+                if (limits->movetime == 0 && depth >= 5 && td->best_move != MOVE_NONE) {
+                    static const double stab_table[6] = {1.25, 1.10, 1.00, 0.92, 0.85, 0.80};
+                    double stab_scale = stab_table[bm_stability < 5 ? bm_stability : 5];
+
+                    double best_frac = (td->nodes > 0)
+                        ? (double)td->root_nodes[move_from(td->best_move)][move_to(td->best_move)] / (double)td->nodes
+                        : 1.0;
+                    double node_tm = (1.5 - best_frac) * 1.35;
+                    if (node_tm < 0.55) node_tm = 0.55;
+                    if (node_tm > 1.55) node_tm = 1.55;
+
+                    double eval_scale = 1.0;
+                    if (depth >= 6 && td->best_score < prev_score - 15) {
+                        double drop = (double)(prev_score - td->best_score);
+                        if (drop > 150.0) drop = 150.0;
+                        eval_scale = 1.0 + drop / 250.0;
+                    }
+
+                    double scale = node_tm * stab_scale * eval_scale;
+                    if (scale < 0.50) scale = 0.50;
+                    if (scale > 1.50) scale = 1.50;
+                    stop_limit = (int64_t)((double)g_soft_limit_ms * scale);
+                    if (stop_limit > g_hard_limit_ms) stop_limit = g_hard_limit_ms;
+                }
+                if (elapsed >= stop_limit) {
+                    search_stop();
+                    break;
+                }
+            }
+            prev_score = td->best_score;
         }
     }
 
