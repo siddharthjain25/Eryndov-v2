@@ -1056,12 +1056,12 @@ void search_worker(ThreadData *td, const SearchLimits *limits) {
             td->acc_stack[0].computed[BLACK] = false;
             score = negamax(td, limits, alpha, beta, depth, 0, false);
             if (search_is_stopped()) break;
-            if (score <= alpha) {
+            if (score <= alpha && alpha > -SCORE_INFINITE) {
                 alpha = (alpha - delta > -SCORE_INFINITE) ? (alpha - delta) : -SCORE_INFINITE;
-                delta += delta / 2;
-            } else if (score >= beta) {
+                if (delta < SCORE_INFINITE) delta += delta / 2;
+            } else if (score >= beta && beta < SCORE_INFINITE) {
                 beta = (beta + delta < SCORE_INFINITE) ? (beta + delta) : SCORE_INFINITE;
-                delta += delta / 2;
+                if (delta < SCORE_INFINITE) delta += delta / 2;
             } else {
                 break;
             }
