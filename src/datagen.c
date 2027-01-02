@@ -201,8 +201,10 @@ static void generate_chess960_fen(uint64_t *rng, char *buf) {
 
 static void *datagen_worker_fn(void *arg) {
     DatagenWorker *w = (DatagenWorker *)arg;
-    ThreadData *td = calloc(1, sizeof(ThreadData));
+    size_t td_sz = (sizeof(ThreadData) + 63) & ~(size_t)63;
+    ThreadData *td = aligned_alloc(64, td_sz);
     if (!td) return NULL;
+    memset(td, 0, sizeof(ThreadData));
     td->thread_id = w->worker_id + 1; /* non-zero: silent (no UCI info spam) */
     nnue_cache_init(&td->acc_cache);
 
