@@ -23,9 +23,11 @@ typedef struct {
     int         worker_id;
     int         depth;
     int         total_games;
+    double      start_time;
     FILE       *out_fp;
     pthread_mutex_t *io_mutex;
     atomic_int *games_done;
+    atomic_int *games_finished;
     atomic_ullong *samples_written;
 } DatagenWorker;
 
@@ -323,8 +325,21 @@ static void *datagen_worker_fn(void *arg) {
             fprintf(w->out_fp, "%s | %d | %.1f\n", samples[i].fen, samples[i].score, stm_wdl);
         }
         fflush(w->out_fp);
+        unsigned long long total_samp = atomic_fetch_add(w->samples_written, (unsigned long long)n_samples)
+                                      + (unsigned long long)n_samples;
+        int finished = atomic_fetch_add(w->games_finished, 1) + 1;
+        int step = (w->total_games >= 200) ? 25 : ((w->total_games >= 40) ? 10 : 5);
+        if (finished % step == 0 || finished == w->total_games) {
+            struct timespec ts_now;
+            clock_gettime(CLOCK_MONOTONIC, &ts_now);
+            double elapsed = ((double)ts_now.tv_sec + (double)ts_now.tv_nsec * 1e-9) - w->start_time;
+            if (elapsed < 0.001) elapsed = 0.001;
+            printf("[datagen] %d/%d games (%.1f%%) | %llu samples | %.1f pos/s | %.1fs\n",
+                   finished, w->total_games, 100.0 * finished / w->total_games,
+                   total_samp, (double)total_samp / elapsed, elapsed);
+            fflush(stdout);
+        }
         pthread_mutex_unlock(w->io_mutex);
-        atomic_fetch_add(w->samples_written, (unsigned long long)n_samples);
     }
 
     free(samples);
@@ -343,6 +358,7 @@ void datagen_run(const char *out_path, int total_games, int depth, int num_threa
 
     pthread_mutex_t io_mutex = PTHREAD_MUTEX_INITIALIZER;
     atomic_int games_done = 0;
+    atomic_int games_finished = 0;
     atomic_ullong samples_written = 0;
 
     pthread_t *tids = calloc((size_t)num_threads, sizeof(pthread_t));
@@ -350,14 +366,21 @@ void datagen_run(const char *out_path, int total_games, int depth, int num_threa
 
     struct timespec t0, t1;
     clock_gettime(CLOCK_MONOTONIC, &t0);
+    double start_time = (double)t0.tv_sec + (double)t0.tv_nsec * 1e-9;
+
+    printf("[datagen] Starting %d games at depth %d using %d threads -> %s\n",
+           total_games, depth, num_threads, out_path);
+    fflush(stdout);
 
     for (int i = 0; i < num_threads; i++) {
         workers[i].worker_id = i;
         workers[i].depth = depth;
         workers[i].total_games = total_games;
+        workers[i].start_time = start_time;
         workers[i].out_fp = fp;
         workers[i].io_mutex = &io_mutex;
         workers[i].games_done = &games_done;
+        workers[i].games_finished = &games_finished;
         workers[i].samples_written = &samples_written;
         pthread_create(&tids[i], NULL, datagen_worker_fn, &workers[i]);
     }
