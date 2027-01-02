@@ -8,28 +8,28 @@ A high-performance, from-scratch **pure C11** UCI chess engine designed for **10
 
 ### Board Representation & Move Generation
 - **Bitboards & Magic Bitboards:** Fast sliding-piece attack tables with optional hardware `PEXT` (`-mbmi2 -DUSE_PEXT`).
-- **Dedicated Capture/Promotion Generator:** `movegen_captures()` generates only legal captures and promotions directly for `qsearch()` and `ProbCut`.
+- **Dedicated Staged Move Generation:** Lazy `MovePicker` emitting TT move → SEE-winning captures → killers → countermove → quiet moves (`movegen_quiets()`) → SEE-losing captures, plus O(1) `movegen_is_legal()`, `movegen_captures()`, and `movegen_quiet_checks()`.
 - **Full Chess960 (FRC / DFRC) Support:** Castling legality, king-captures-rook and standard castling UCI notation (`UCI_Chess960`), and Zobrist hashing.
 - **Cuckoo Hashing:** O(1) upcoming repetition detection (`src/cuckoo.c`) alongside 50-move and 3-fold draw checks.
 
 ### Search & Pruning Architecture
-- **Core Search:** Iterative Deepening with Aspiration Windows (`delta = 25`), Negamax Alpha-Beta, Principal Variation Search (PVS), and Quiescence Search (`qsearch`) with TT probing/storing and Delta Pruning.
+- **Core Search:** Iterative Deepening with Aspiration Windows (`delta = 25`), Negamax Alpha-Beta, Principal Variation Search (PVS), and Quiescence Search (`qsearch`) with TT probing/storing, `tte.eval` reuse, Delta Pruning, and ply-0 SEE-guarded quiet checks.
 - **Pruning & Reductions:**
-  - **Reverse Futility Pruning (RFP):** `improving`-aware static-eval pruning (`depth <= 6`, `85/65 * depth`).
-  - **Null-Move Pruning (NMP):** Zugzwang-safe non-pawn material guard (`R = 3 + depth / 4`).
+  - **Reverse Futility Pruning (RFP):** `improving` and `tt_pv`-aware static-eval pruning (`depth <= 6`).
+  - **Null-Move Pruning (NMP):** Zugzwang-safe non-pawn material guard (`R = 3 + depth / 4`) with **verification search** at `depth >= 12`.
   - **ProbCut:** Reduced-depth capture cutoffs (`depth >= 5`, `beta + 133`) with TT pre-guard and `qsearch` pre-check.
   - **Razoring:** Shallow alpha-cutoff verification (`depth <= 3`).
   - **Late Move Pruning (LMP) & Futility Pruning:** `improving`-aware quiet move pruning at shallow depths.
   - **History Pruning:** Prunes deeply negative quiet moves at `depth <= 4`.
-  - **SEE Pruning:** Prunes losing captures (`SEE < 0` in `qsearch`, `SEE < -90 * depth` at `depth <= 6`).
-  - **Fixed-Point Late Move Reductions (LMR):** `LmrScale = 1024` tables for both quiets and captures with modifiers for `pv_node`, `tt_capture`, `refutation` (killers/countermoves), `cutnode`, `improving`, `gives_check`, and history.
+  - **SEE Pruning:** Prunes losing captures (`SEE < 0` in `qsearch`, `SEE < -90 * depth` at `depth <= 6`) and losing quiets (`SEE < -25 * depth * depth` at `depth <= 6`).
+  - **Fixed-Point Late Move Reductions (LMR):** `LmrScale = 1024` tables for both quiets and captures with modifiers for `pv_node`, `tt_pv`, `tt_capture`, `refutation` (killers/countermoves), `cutnode`, `improving`, `gives_check`, and history, plus **deeper/shallower re-search**.
   - **Internal Iterative Reduction (IIR):** `depth--` when no TT move is found at `depth >= 3`.
 - **Extensions:**
   - **Check Extensions** and **Singular Extensions** (`depth >= 3`) with double extensions, multi-cut returns, and negative extensions.
 - **Move Ordering & Evaluation Refinement:**
-  - **TT Move First**, **SEE-Ordered Captures** (`MVV-LVA + cap_hist[12][64][6]`), **Killer Moves (2/ply)**, **Countermove Heuristic**, **Main History**, and **1/2/4-ply Continuation History** (`cont_hist[12][64][12][64]`) with pre-cached ply pointers.
-  - **TT Static-Eval Reuse & TT-Bound Eval Refinement** for RFP/NMP/Razoring.
-  - **Pawn & Non-Pawn Correction History** (`CORR_HIST_SIZE = 16384`).
+  - **Staged Move Picker** with **TT Move First**, **SEE-Ordered Captures** (`MVV-LVA + cap_hist[12][64][6]` with capture-history malus), **Killer Moves (2/ply)**, **Countermove Heuristic**, **Main History**, and **1/2/4/6-ply Continuation History** (`cont_hist[12][64][12][64]`) with pre-cached ply pointers.
+  - **TT Prefetching (`tt_prefetch`)**, **`tt_pv` tracking**, **TT Static-Eval Reuse** (in both `negamax` and `qsearch`), and **TT-Bound Eval Refinement** for RFP/NMP/Razoring.
+  - **Pawn, Non-Pawn, Material & 1/2-ply Continuation Correction History** (`CORR_HIST_SIZE = 16384`).
 - **Endgame Scaling (`src/endgame.c`):**
   - Exact insufficient-material draws (`KvK`, `KNvK`, `KBvK`, `KNNvK`).
   - Opposite-colored bishop scaling, pawnless-fortress scaling (`KRB vs KR`, etc.), and 50-move rule damping.
@@ -37,7 +37,7 @@ A high-performance, from-scratch **pure C11** UCI chess engine designed for **10
 ### Parallelism, Memory & UCI
 - **Lazy SMP & NUMA:** Multi-threaded search (`Threads`) with `libnuma` node allocation/pinning (`NUMA=1`) and shared Transposition Table (`Hash`) with Linux Transparent Huge Pages (`MADV_HUGEPAGE`).
 - **Race-Free Non-Blocking UCI (`src/uci.c`):** Asynchronous search controller thread supporting instant `stop`, `quit`, `go infinite`, `Move Overhead` (default `100` ms), `Hash`, `Threads`, `MultiPV`, `SyzygyPath`, `UCI_Chess960`, and `EvalFile`.
-- **Time Management:** `mtg = 35` base allocation, `Move Overhead` subtraction, `<10s` low-clock panic mode, and **best-move stability scaling** (`75%` soft-stop when stable, `100%` when `best_move` changes).
+- **Time Management:** `game_ply`-scaled moves-to-go allocation, `Move Overhead` subtraction, `<10s` low-clock panic mode, **Node-Based TM** (root node fraction on best move), **multi-depth best-move stability**, and **score-drop instability scaling** (clamped to `[0.50, 1.50]`).
 
 ---
 
@@ -196,11 +196,18 @@ engine:
 
 ```text
 Eryndov-v2/
+├── LICENSE
 ├── Makefile
 ├── README.md
 ├── eryndov.nnue
-├── deploy/render/        # Render Dockerfile, start.sh, keep_alive.py, config.yml
+├── deploy/render/        # Render Dockerfile (with local Polyglot book), start.sh, keep_alive.py, config.yml
 ├── src/                  # Pure C11 engine (bitboard, position, movegen, nnue, search, tt, datagen, uci, ...)
 ├── tests/uci_match.py    # Self-contained UCI match runner (Standard & Chess960)
 └── trainer/              # Checkpointed self-play & NNUE pipeline (pipeline.py, checkpoint.py, Docker)
 ```
+
+---
+
+## 8. License
+
+This project is licensed under the **MIT License** — see [LICENSE](LICENSE) for details. Bundled Syzygy probing code in `src/fathom/` is MIT-licensed by its original authors.
