@@ -2,7 +2,11 @@
 #include "tt.h"
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
 #include <sys/mman.h>
+#else
+#include <malloc.h>
+#endif
 
 static TTCluster *g_tt = NULL;
 static size_t     g_tt_clusters = 0;
@@ -20,12 +24,16 @@ void tt_resize(size_t mb) {
     g_tt_clusters = p2;
     size_t alloc_bytes = g_tt_clusters * sizeof(TTCluster);
 
+#ifdef _WIN32
+    g_tt = _aligned_malloc(alloc_bytes, 64);
+#else
     g_tt = aligned_alloc(2 * 1024 * 1024, alloc_bytes);
     if (!g_tt) {
         g_tt = aligned_alloc(64, alloc_bytes);
     }
+#endif
     if (g_tt) {
-#ifdef MADV_HUGEPAGE
+#if !defined(_WIN32) && defined(MADV_HUGEPAGE)
         madvise(g_tt, alloc_bytes, MADV_HUGEPAGE);
 #endif
         memset(g_tt, 0, alloc_bytes);
@@ -40,7 +48,11 @@ void tt_clear(void) {
 }
 
 void tt_free(void) {
+#ifdef _WIN32
+    _aligned_free(g_tt);
+#else
     free(g_tt);
+#endif
     g_tt = NULL;
     g_tt_clusters = 0;
 }

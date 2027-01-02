@@ -5,10 +5,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#else
+#include <malloc.h>
+#endif
 
 #define NNUE_THREAT_INPUTS (NNUE_THREAT_FEATURES + NNUE_PAWN_PAIR_FEATURES)
 
@@ -636,6 +640,22 @@ static int32_t forward(const Position *pos, const NNUEAccumulator *acc) {
 
 bool nnue_load(const char *path) {
     init_threat_tables();
+#ifdef _WIN32
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    void *buf = _aligned_malloc(sizeof(NNUEWeights), 64);
+    if (!buf) { fclose(f); return false; }
+    size_t nread = fread(buf, 1, sizeof(NNUEWeights), f);
+    fclose(f);
+    if (nread != sizeof(NNUEWeights)) {
+        _aligned_free(buf);
+        return false;
+    }
+    nnue_free();
+    g_weights = (const NNUEWeights *)buf;
+    g_weights_size = sizeof(NNUEWeights);
+    return true;
+#else
     int fd = open(path, O_RDONLY);
     if (fd < 0) return false;
 
@@ -653,11 +673,16 @@ bool nnue_load(const char *path) {
     g_weights = (const NNUEWeights *)mapped;
     g_weights_size = sizeof(NNUEWeights);
     return true;
+#endif
 }
 
 void nnue_free(void) {
     if (g_weights) {
+#ifdef _WIN32
+        _aligned_free((void *)g_weights);
+#else
         munmap((void *)g_weights, g_weights_size);
+#endif
         g_weights = NULL;
         g_weights_size = 0;
     }

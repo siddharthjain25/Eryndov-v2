@@ -12,6 +12,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#ifdef _WIN32
+#include <malloc.h>
+#endif
 
 typedef struct {
     char    fen[128];
@@ -204,7 +207,11 @@ static void generate_chess960_fen(uint64_t *rng, char *buf) {
 static void *datagen_worker_fn(void *arg) {
     DatagenWorker *w = (DatagenWorker *)arg;
     size_t td_sz = (sizeof(ThreadData) + 63) & ~(size_t)63;
+#ifdef _WIN32
+    ThreadData *td = _aligned_malloc(td_sz, 64);
+#else
     ThreadData *td = aligned_alloc(64, td_sz);
+#endif
     if (!td) return NULL;
     memset(td, 0, sizeof(ThreadData));
     td->thread_id = w->worker_id + 1; /* non-zero: silent (no UCI info spam) */
@@ -343,7 +350,11 @@ static void *datagen_worker_fn(void *arg) {
     }
 
     free(samples);
+#ifdef _WIN32
+    _aligned_free(td);
+#else
     free(td);
+#endif
     return NULL;
 }
 

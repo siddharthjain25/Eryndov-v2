@@ -1,5 +1,8 @@
 #include "numa.h"
 #include <stdlib.h>
+#ifdef _WIN32
+#include <malloc.h>
+#endif
 
 #ifdef USE_NUMA
 #include <numa.h>
@@ -42,7 +45,11 @@ void *numa_alloc_on_node(size_t size, int thread_id) {
 #else
     (void)thread_id;
 #endif
+#ifdef _WIN32
+    return _aligned_malloc((size + 63) & ~63ULL, 64);
+#else
     return aligned_alloc(64, (size + 63) & ~63ULL);
+#endif
 }
 
 void numa_free_mem(void *ptr, size_t size) {
@@ -54,5 +61,9 @@ void numa_free_mem(void *ptr, size_t size) {
 #else
     (void)size;
 #endif
+#ifdef _WIN32
+    _aligned_free(ptr);
+#else
     free(ptr);
+#endif
 }

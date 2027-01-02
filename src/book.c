@@ -3,13 +3,17 @@
 #include "bitboard.h"
 #include "book_keys.h"
 #include "movegen.h"
-#include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#ifndef _WIN32
+#include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
-#include <time.h>
 #include <unistd.h>
+#else
+#include <stdio.h>
+#endif
 
 typedef struct {
     uint64_t key;
@@ -122,7 +126,11 @@ static Move decode_polyglot_move(const Position *pos, uint16_t raw) {
 
 void book_free(void) {
     if (g_book_data) {
+#ifdef _WIN32
+        free((void *)g_book_data);
+#else
         munmap((void *)g_book_data, g_book_size);
+#endif
         g_book_data = NULL;
         g_book_size = 0;
         g_book_entries = 0;
@@ -133,6 +141,22 @@ bool book_load(const char *path) {
     book_free();
     if (!path || !*path || strcmp(path, "<empty>") == 0) return false;
 
+#ifdef _WIN32
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return false; }
+    long sz = ftell(f);
+    if (sz < 16 || (sz % 16) != 0) { fclose(f); return false; }
+    rewind(f);
+    uint8_t *buf = malloc((size_t)sz);
+    if (!buf) { fclose(f); return false; }
+    if (fread(buf, 1, (size_t)sz, f) != (size_t)sz) { free(buf); fclose(f); return false; }
+    fclose(f);
+    g_book_data = buf;
+    g_book_size = (size_t)sz;
+    g_book_entries = g_book_size / 16;
+    return true;
+#else
     int fd = open(path, O_RDONLY);
     if (fd < 0) return false;
 
@@ -150,6 +174,7 @@ bool book_load(const char *path) {
     g_book_size = (size_t)st.st_size;
     g_book_entries = g_book_size / 16;
     return true;
+#endif
 }
 
 void book_set_enabled(bool enabled) {

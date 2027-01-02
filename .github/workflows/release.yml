@@ -34,9 +34,9 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y mingw-w64
       - name: Cross-compile Windows x64 AVX2+BMI2 & SSE4.1
         run: |
-          make clean && make release CC=x86_64-w64-mingw32-gcc PORTABLE=1 AVX2=1 PEXT=1
+          make clean && make release CC=x86_64-w64-mingw32-gcc LDFLAGS="-static -pthread -lm" PORTABLE=1 AVX2=1 PEXT=1
           cp eryndov eryndov-win-x64-avx2.exe
-          make clean && make release CC=x86_64-w64-mingw32-gcc PORTABLE=1 SSE4=1
+          make clean && make release CC=x86_64-w64-mingw32-gcc LDFLAGS="-static -pthread -lm" PORTABLE=1 SSE4=1
           cp eryndov eryndov-win-x64-sse41.exe
       - uses: actions/upload-artifact@v4
         with:
