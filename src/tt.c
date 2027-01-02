@@ -46,7 +46,13 @@ void tt_free(void) {
 }
 
 void tt_new_search(void) {
-    g_tt_gen = (uint8_t)((g_tt_gen + 4) & 0xFC);
+    g_tt_gen = (uint8_t)((g_tt_gen + 8) & 0xF8);
+}
+
+void tt_prefetch(uint64_t key) {
+    if (g_tt) {
+        __builtin_prefetch(&g_tt[(size_t)(key & (g_tt_clusters - 1))], 0, 1);
+    }
 }
 
 bool tt_probe(uint64_t key, TTEntry *out_entry) {
@@ -80,8 +86,8 @@ void tt_store(uint64_t key, Move move, int16_t score, int16_t eval,
             replace = e;
             break;
         }
-        int age = (int)((g_tt_gen - (e->gen_bound & 0xFC)) & 0xFC);
-        int s = (int)e->depth - age * 2;
+        int age = (int)((g_tt_gen - (e->gen_bound & 0xF8)) & 0xF8);
+        int s = (int)e->depth - age;
         if (s < worst_score) {
             worst_score = s;
             replace = e;
@@ -96,7 +102,7 @@ void tt_store(uint64_t key, Move move, int16_t score, int16_t eval,
         replace->score = score;
         replace->eval  = eval;
         replace->depth = (uint8_t)depth;
-        replace->gen_bound = (uint8_t)(g_tt_gen | (bound & 3));
+        replace->gen_bound = (uint8_t)(g_tt_gen | (pv ? 4 : 0) | (bound & 3));
     }
 }
 
@@ -106,7 +112,7 @@ int tt_hashfull(void) {
     for (int i = 0; i < 1000; i++) {
         for (int j = 0; j < 3; j++) {
             if ((g_tt[i].entries[j].gen_bound & 3) != BOUND_NONE &&
-                (g_tt[i].entries[j].gen_bound & 0xFC) == g_tt_gen) {
+                (g_tt[i].entries[j].gen_bound & 0xF8) == g_tt_gen) {
                 cnt++;
             }
         }

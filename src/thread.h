@@ -59,6 +59,7 @@ typedef struct ThreadData {
 
 void threads_init(int count);
 void threads_free(void);
+void threads_clear_history(void);
 int  threads_count(void);
 ThreadData *threads_get(int idx);
 void threads_start_search(const Position *root_pos, const SearchLimits *limits);

@@ -184,6 +184,7 @@ void uci_loop(void) {
             search_stop();
             wait_search_thread();
             tt_clear();
+            threads_clear_history();
         } else if (strncmp(line, "setoption ", 10) == 0) {
             wait_search_thread();
             char *name = strstr(line, "name ");

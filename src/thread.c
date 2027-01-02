@@ -31,6 +31,22 @@ void threads_free(void) {
     g_thread_count = 0;
 }
 
+void threads_clear_history(void) {
+    for (int i = 0; i < g_thread_count; i++) {
+        ThreadData *td = g_threads[i];
+        memset(td->killers, 0, sizeof(td->killers));
+        memset(td->history, 0, sizeof(td->history));
+        memset(td->cont_hist, 0, sizeof(td->cont_hist));
+        memset(td->cap_hist, 0, sizeof(td->cap_hist));
+        memset(td->countermove, 0, sizeof(td->countermove));
+        memset(td->pawn_corr, 0, sizeof(td->pawn_corr));
+        memset(td->non_pawn_corr, 0, sizeof(td->non_pawn_corr));
+        memset(td->mat_corr, 0, sizeof(td->mat_corr));
+        memset(td->cont_corr, 0, sizeof(td->cont_corr));
+        memset(td->cont_corr2, 0, sizeof(td->cont_corr2));
+    }
+}
+
 int threads_count(void) {
     return g_thread_count;
 }

@@ -604,6 +604,7 @@ static int32_t qsearch(ThreadData *td, const SearchLimits *limits,
             }
         }
         pos_do_move(pos, m);
+        tt_prefetch(pos->st->zobrist_key);
         td->acc_stack[ply + 1].computed[WHITE] = false;
         td->acc_stack[ply + 1].computed[BLACK] = false;
         int32_t score = -qsearch(td, limits, -beta, -alpha, ply + 1, qply + 1);
@@ -653,6 +654,7 @@ static int32_t negamax(ThreadData *td, const SearchLimits *limits,
     bool tt_hit = !excluded && tt_probe(pos->st->zobrist_key, &tte);
     if (tt_hit) STAT_INC(tt_hits);
     Move tt_move = tt_hit ? (Move)tte.move : MOVE_NONE;
+    bool tt_pv = pv_node || (tt_hit && (tte.gen_bound & 4));
 
     if (!pv_node && tt_hit && tte.depth >= depth) {
         int32_t tt_score = score_from_tt(tte.score, ply);
@@ -715,7 +717,7 @@ static int32_t negamax(ThreadData *td, const SearchLimits *limits,
 
     /* Reverse Futility Pruning */
     if (!pv_node && !in_check && !excluded && depth <= 6 && beta < SCORE_MATE_MAX && beta > -SCORE_MATE_MAX) {
-        int rfp_margin = (improving ? 85 : 65) * depth;
+        int rfp_margin = ((improving ? 85 : 65) + (tt_pv ? 25 : 0)) * depth;
         if (eval - rfp_margin >= beta) {
             STAT_INC(rfp_cutoffs);
             return eval;
@@ -732,6 +734,7 @@ static int32_t negamax(ThreadData *td, const SearchLimits *limits,
             td->ss[ply].moved_to = SQ_NONE;
             STAT_INC(nmp_att);
             pos_do_null_move(pos);
+            tt_prefetch(pos->st->zobrist_key);
             td->acc_stack[ply + 1].computed[WHITE] = false;
             td->acc_stack[ply + 1].computed[BLACK] = false;
             int32_t null_score = -negamax(td, limits, -beta, -beta + 1, depth - R, ply + 1, !cutnode);
@@ -779,6 +782,8 @@ static int32_t negamax(ThreadData *td, const SearchLimits *limits,
     int legal_moves = 0;
     Move quiets_tried[MAX_MOVES];
     int quiets_count = 0;
+    Move caps_tried[MAX_MOVES];
+    int caps_count = 0;
     bool tt_capture = (tt_move != MOVE_NONE) &&
                       (pos->mailbox[move_to(tt_move)] != NO_PIECE || move_type(tt_move) == MOVE_EP);
     bool pawn_endgame = (((pos->by_color[WHITE] | pos->by_color[BLACK]) &
@@ -801,6 +806,7 @@ static int32_t negamax(ThreadData *td, const SearchLimits *limits,
                 }
                 if (!pawn_endgame && depth <= 4 && move_score < -2000 * depth) continue;
                 if (!pawn_endgame && depth <= 4 && static_eval + 100 * depth <= alpha) continue;
+                if (!pawn_endgame && depth <= 6 && !see_ge(pos, m, -25 * depth * depth)) continue;
             } else if (depth <= 6 && !see_ge(pos, m, -90 * depth)) {
                 continue;
             }
@@ -843,6 +849,7 @@ static int32_t negamax(ThreadData *td, const SearchLimits *limits,
         td->ss[ply].moved_to = (uint8_t)move_to(m);
         uint64_t nodes_before = td->nodes;
         pos_do_move(pos, m);
+        tt_prefetch(pos->st->zobrist_key);
         td->acc_stack[ply + 1].computed[WHITE] = false;
         td->acc_stack[ply + 1].computed[BLACK] = false;
         int32_t score;
@@ -874,6 +881,7 @@ static int32_t negamax(ThreadData *td, const SearchLimits *limits,
                     if (!improving) r -= 288;
                 }
                 if (pv_node) r -= 1024 * depth / (1 + ply + depth);
+                if (tt_pv && !pv_node) r -= 512;
                 R = r / 1024;
                 if (R < 0) R = 0;
                 if (R > depth - 2) R = depth - 2;
@@ -910,11 +918,11 @@ static int32_t negamax(ThreadData *td, const SearchLimits *limits,
                     STAT_INC(beta_cutoffs);
                     if (moves_searched == 1) STAT_INC(first_move_cutoffs);
                     bound = BOUND_LOWER;
+                    int16_t bonus = (int16_t)(depth * depth);
                     if (!is_capture) {
                         td->killers[ply][1] = td->killers[ply][0];
                         td->killers[ply][0] = m;
                         Color us = pos->side_to_move;
-                        int16_t bonus = (int16_t)(depth * depth);
                         int16_t *h = &td->history[us][move_from(m)][move_to(m)];
                         *h = (int16_t)(*h + bonus - (*h) * bonus / 16384);
                         update_cont_hist(td, ply, moved_pc, move_to(m), bonus);
@@ -930,9 +938,17 @@ static int32_t negamax(ThreadData *td, const SearchLimits *limits,
                         }
                     } else {
                         Piece vic = (move_type(m) == MOVE_EP) ? W_PAWN : (Piece)pos->mailbox[move_to(m)];
-                        int16_t bonus = (int16_t)(depth * depth);
                         int16_t *ch = &td->cap_hist[moved_pc][move_to(m)][piece_type(vic)];
                         *ch = (int16_t)(*ch + bonus - (*ch) * bonus / 16384);
+                    }
+                    for (int c = 0; c < caps_count; c++) {
+                        Move cm = caps_tried[c];
+                        Piece ca = (Piece)pos->mailbox[move_from(cm)];
+                        Piece cv = (move_type(cm) == MOVE_EP) ? W_PAWN : (Piece)pos->mailbox[move_to(cm)];
+                        if (cv != NO_PIECE) {
+                            int16_t *ch = &td->cap_hist[ca][move_to(cm)][piece_type(cv)];
+                            *ch = (int16_t)(*ch - bonus - (*ch) * bonus / 16384);
+                        }
                     }
                     break;
                 }
@@ -940,6 +956,8 @@ static int32_t negamax(ThreadData *td, const SearchLimits *limits,
         }
         if (!is_capture && quiets_count < MAX_MOVES) {
             quiets_tried[quiets_count++] = m;
+        } else if (is_capture && caps_count < MAX_MOVES) {
+            caps_tried[caps_count++] = m;
         }
     }
 
@@ -950,7 +968,7 @@ static int32_t negamax(ThreadData *td, const SearchLimits *limits,
     if (!excluded) {
         tt_store(pos->st->zobrist_key, best_move, score_to_tt(best_score, ply),
                  (int16_t)(static_eval == SCORE_NONE ? 0 : static_eval),
-                 depth, bound, pv_node);
+                 depth, bound, tt_pv);
     }
 
     if (!in_check && (best_move == MOVE_NONE || pos->mailbox[move_to(best_move)] == NO_PIECE)) {
